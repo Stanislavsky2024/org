@@ -5,9 +5,13 @@ from __future__ import annotations
 from flask import Flask, jsonify
 from flask_cors import CORS
 
+from app.api.admin_routes import admin_bp
+from app.api.public_routes import public_bp
 from app.config import Config
 from app.extensions import db, socketio
-from app.game.graph import get_region_graph
+from app.game.engine import GameEngine
+from app.game.runtime import GameError
+from app.sockets.handlers import register_socket_handlers
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -35,15 +39,15 @@ def create_app(test_config: dict | None = None) -> Flask:
     # Импорт моделей для регистрации таблиц SQLAlchemy
     from app import models  # noqa: F401
 
-    @app.get("/api/health")
-    def health():
-        questions_count = db.session.query(models.Question.id).count()
-        return jsonify({"status": "ok", "questions_count": questions_count})
+    app.extensions["game_engine"] = GameEngine(app)
 
-    @app.get("/api/regions")
-    def list_regions():
-        graph = get_region_graph()
-        return jsonify({"regions": graph.to_list()})
+    app.register_blueprint(public_bp)
+    app.register_blueprint(admin_bp)
+    register_socket_handlers(socketio)
+
+    @app.errorhandler(GameError)
+    def handle_game_error(err: GameError):
+        return jsonify({"error": err.code, "message": err.message}), err.status_code
 
     with app.app_context():
         db.create_all()
