@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Lock, Minus, Plus, RotateCcw, Swords } from "lucide-react";
 import russiaMapData from "../data/russiaMapData.json";
 import {
@@ -11,6 +11,13 @@ import ControlScaleBar from "./ControlScaleBar";
 const MAP_WIDTH = russiaMapData.width || 1344;
 const MAP_HEIGHT = russiaMapData.height || 756;
 const MAP_VIEWBOX = russiaMapData.viewBox || `0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`;
+
+// Границы полос триколора вычислены по равной визуальной площади всех 82 субъектов РФ (33.29% / 33.30% / 33.40%)
+const TRICOLOR_Y1 = 361; // 47.75% высоты viewBox (белый -> синий)
+const TRICOLOR_Y2 = 503; // 66.53% высоты viewBox (синий -> красный)
+const TRICOLOR_Y1_PCT = `${((TRICOLOR_Y1 / MAP_HEIGHT) * 100).toFixed(2)}%`;
+const TRICOLOR_Y2_PCT = `${((TRICOLOR_Y2 / MAP_HEIGHT) * 100).toFixed(2)}%`;
+const TRICOLOR_WAVE_SPAN_MS = 1850;
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 5;
@@ -60,6 +67,10 @@ export default function RussiaMap({
 }) {
   const containerRef = useRef(null);
   const svgRef = useRef(null);
+  const svgUid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const tricolorGradId = `tricolor-grad-${svgUid}`;
+  const tricolorClipId = `tricolor-clip-${svgUid}`;
+  const tricolorShimmerId = `tricolor-shimmer-${svgUid}`;
 
   const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -328,6 +339,39 @@ export default function RussiaMap({
               <feMergeNode in="SourceGraphic" />
             </feMerge>
           </filter>
+          {/* Единый равноплощадный градиент триколора РФ (y1=361, y2=503 по viewBox 0..756) */}
+          <linearGradient
+            id={tricolorGradId}
+            gradientUnits="userSpaceOnUse"
+            x1="0"
+            y1="0"
+            x2="0"
+            y2={MAP_HEIGHT}
+          >
+            <stop offset="0%" stopColor={TRICOLOR_COLORS.white} />
+            <stop offset={TRICOLOR_Y1_PCT} stopColor={TRICOLOR_COLORS.white} />
+            <stop offset={TRICOLOR_Y1_PCT} stopColor={TRICOLOR_COLORS.blue} />
+            <stop offset={TRICOLOR_Y2_PCT} stopColor={TRICOLOR_COLORS.blue} />
+            <stop offset={TRICOLOR_Y2_PCT} stopColor={TRICOLOR_COLORS.red} />
+            <stop offset="100%" stopColor={TRICOLOR_COLORS.red} />
+          </linearGradient>
+          {/* Диагональный световой блик (Фаза 3 финальной анимации) */}
+          <linearGradient id={tricolorShimmerId} x1="0%" y1="0%" x2="100%" y2="25%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0" />
+            <stop offset="42%" stopColor="#FFFFFF" stopOpacity="0.06" />
+            <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.36" />
+            <stop offset="58%" stopColor="#FFFFFF" stopOpacity="0.06" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+          </linearGradient>
+          {showTricolor && (
+            <clipPath id={tricolorClipId}>
+              {ALL_REGIONS.map((region) =>
+                region.paths.map((d, idx) => (
+                  <path key={`clip-${region.id}-${idx}`} d={d} />
+                ))
+              )}
+            </clipPath>
+          )}
         </defs>
 
         <g transform={groupTransform}>
@@ -353,41 +397,43 @@ export default function RussiaMap({
               state?.owner_team_id != null &&
               String(state.owner_team_id) === String(currentTeamId);
 
-            // Задержка волновой анимации триколора с запада на восток (0..1800 мс)
+            // Задержка волновой анимации триколора с запада на восток (Калининград -> Чукотка)
             const waveDelayMs = Math.round(
-              (((region.centroid?.[0] ?? 0) - MIN_CENTROID_X) / X_SPAN) * 1800
+              (((region.centroid?.[0] ?? 0) - MIN_CENTROID_X) / X_SPAN) * TRICOLOR_WAVE_SPAN_MS
             );
 
             let fill = "#1E293B";
             let stroke = "#0F172A";
             let strokeWidth = 0.85;
             let fillOpacity = 1;
+            let strokeOpacity = 1;
             let strokeDasharray;
 
-            if (showTricolor) {
-              fill = TRICOLOR_COLORS[region.tricolor_band] || "#CBD5E1";
-              stroke = region.tricolor_band === "white" ? "#94A3B8" : "#0F172A";
-              strokeWidth = 0.9;
-            } else {
-              if (ownerTeam) {
-                fill = ownerTeam.color || "#3B82F6";
-                stroke = isOwnRegion ? "#F8FAFC" : "#0F172A";
-                strokeWidth = isOwnRegion ? 1.15 : 0.85;
-              } else if (scaleTeam && (state?.scale_value || 0) > 0) {
-                fill = hexToRgba(scaleTeam.color, 0.32);
-                stroke = scaleTeam.color;
-                strokeWidth = 1.05;
-              } else if (isKaliningrad) {
-                fill = isKaliningradActive ? "#451A03" : "#1E293B";
-                stroke = isKaliningradActive ? "#FBBF24" : "#F59E0B";
-                strokeWidth = isKaliningradActive ? 1.8 : 1.1;
-                strokeDasharray = isKaliningradActive ? undefined : "3 2";
-              } else if (isBlocked) {
-                fill = "#0F172A";
-                stroke = "#1E293B";
-                fillOpacity = 0.7;
-              }
+            if (ownerTeam) {
+              fill = ownerTeam.color || "#3B82F6";
+              stroke = isOwnRegion ? "#F8FAFC" : "#0F172A";
+              strokeWidth = isOwnRegion ? 1.15 : 0.85;
+            } else if (scaleTeam && (state?.scale_value || 0) > 0) {
+              fill = hexToRgba(scaleTeam.color, 0.32);
+              stroke = scaleTeam.color;
+              strokeWidth = 1.05;
+            } else if (isKaliningrad) {
+              fill = isKaliningradActive ? "#451A03" : "#1E293B";
+              stroke = isKaliningradActive ? "#FBBF24" : "#F59E0B";
+              strokeWidth = isKaliningradActive ? 1.8 : 1.1;
+              strokeDasharray = isKaliningradActive ? undefined : "3 2";
+            } else if (isBlocked) {
+              fill = "#0F172A";
+              stroke = "#1E293B";
+              fillOpacity = 0.7;
+            }
 
+            if (showTricolor) {
+              // Фаза 2: по мере прохождения волны внутренние границы команд мягко растворяются
+              strokeOpacity = 0.1;
+              fillOpacity = 1;
+              strokeDasharray = undefined;
+            } else {
               const isAttackableEnemy = isSelectable && Boolean(ownerTeam) && !isOwnRegion;
               const isDefendableOwn = isSelectable && isOwnRegion;
 
@@ -443,6 +489,7 @@ export default function RussiaMap({
                     fill={fill}
                     fillOpacity={fillOpacity}
                     stroke={stroke}
+                    strokeOpacity={strokeOpacity}
                     strokeWidth={strokeWidth / Math.sqrt(transform.scale)}
                     strokeLinejoin="round"
                     strokeDasharray={strokeDasharray}
@@ -452,8 +499,8 @@ export default function RussiaMap({
                         : undefined
                     }
                     style={{
-                      transitionProperty: "fill, fill-opacity, stroke",
-                      transitionDuration: showTricolor ? "700ms" : "220ms",
+                      transitionProperty: "fill, fill-opacity, stroke, stroke-opacity",
+                      transitionDuration: showTricolor ? "650ms" : "220ms",
                       transitionTimingFunction: "ease-out",
                       transitionDelay: showTricolor ? `${waveDelayMs}ms` : "0ms",
                     }}
@@ -462,6 +509,51 @@ export default function RussiaMap({
               </g>
             );
           })}
+
+          {/* Слой 1Б: финальное объединение РФ в единый равноплощадный триколор (Фазы 1-3) */}
+          {showTricolor && (
+            <g
+              key={`tricolor-union-${room?.code || "default"}`}
+              className="pointer-events-none tricolor-union-glow"
+            >
+              {ALL_REGIONS.map((region) => {
+                const waveDelayMs = Math.round(
+                  (((region.centroid?.[0] ?? 0) - MIN_CENTROID_X) / X_SPAN) * TRICOLOR_WAVE_SPAN_MS
+                );
+                return (
+                  <g
+                    key={`tricolor-${region.id}`}
+                    className="tricolor-region-wave"
+                    style={{ animationDelay: `${waveDelayMs}ms` }}
+                  >
+                    {region.paths.map((d, idx) => (
+                      <path
+                        key={idx}
+                        d={d}
+                        fill={`url(#${tricolorGradId})`}
+                        stroke="rgba(255, 255, 255, 0.14)"
+                        strokeWidth={0.45 / Math.sqrt(transform.scale)}
+                        strokeLinejoin="round"
+                      />
+                    ))}
+                  </g>
+                );
+              })}
+
+              {/* Фаза 3: мягкий диагональный световой блик по объединённому флагу */}
+              <g clipPath={`url(#${tricolorClipId})`}>
+                <rect
+                  x={-160}
+                  y={-80}
+                  width={320}
+                  height={MAP_HEIGHT + 160}
+                  transform="skewX(-22)"
+                  fill={`url(#${tricolorShimmerId})`}
+                  className="tricolor-shimmer-bar"
+                />
+              </g>
+            </g>
+          )}
 
           {/* Слой 2: поверх карты — индикаторы дуэлей, мини-шкалы контроля, блокировки и голоса */}
           {!showTricolor &&

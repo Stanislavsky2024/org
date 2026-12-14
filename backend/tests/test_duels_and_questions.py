@@ -257,9 +257,9 @@ def test_elimination_at_zero_regions_and_soft_question_pool_reset(engine, fake_c
         seen_ids.append(qid)
         wrong_idx = (_correct_idx(qid) + 1) % 4
         r, _ = engine.answer_question(code, p1, q_yar["attempt_id"], wrong_idx)
-        assert r["cooldown_seconds"] == 10
+        assert r["cooldown_seconds"] == 20
         assert r["cooldown_until"] is not None
-        fake_clock.advance(10)
+        fake_clock.advance(20)
         q_yar = r["next_question"]
 
     assert len(set(seen_ids)) == 6  # все 6 уникальны!
@@ -293,12 +293,12 @@ def test_solo_owner_restoration_via_engine_closes_modal_when_full(engine, fake_c
 
     # Владелец может войти в повреждённый регион и восстановить шкалу
     q1, _ = engine.enter_region(code, p1, "RU-MOS")
-    # Ошибка в одиночном восстановлении: 1 -> 0 (+ 10с кулдаун)
+    # Ошибка в одиночном восстановлении: 1 -> 0 (+ 20с кулдаун)
     r_wrong, _ = engine.answer_question(code, p1, q1["attempt_id"], (_correct_idx(q1["question"]["id"]) + 1) % 4)
     assert r_wrong["scale_cells"] == [None, None, None]
     assert r_wrong["battle_ended"] is False
-    assert r_wrong["cooldown_seconds"] == 10
-    fake_clock.advance(10)
+    assert r_wrong["cooldown_seconds"] == 20
+    fake_clock.advance(20)
 
     # 3 верных ответа: 0 -> 1 -> 2 -> 3 (полностью восстановлено, модалка закрывается!)
     cur_q = r_wrong["next_question"]
@@ -326,20 +326,20 @@ def test_wrong_answer_and_timeout_cooldown_persists_across_reopen_and_region_swi
     p1_tok = db.session.get(Player, p1).session_token
     engine.authenticate_socket_join(sid="sid-cd-1", room_code=code, role="player", player_token=p1_tok)
 
-    # 1. Вход в RU-TVE и неверный ответ -> кулдаун ровно 10с, таймер следующего вопроса отложен на +10с
+    # 1. Вход в RU-TVE и неверный ответ -> кулдаун ровно 20с, таймер следующего вопроса отложен на +20с
     q1, _ = engine.enter_region(code, p1, "RU-TVE")
     t_wrong = fake_clock()
-    expected_cd_until = format_iso_utc(t_wrong + timedelta(seconds=10))
-    expected_next_expires = format_iso_utc(t_wrong + timedelta(seconds=40))
+    expected_cd_until = format_iso_utc(t_wrong + timedelta(seconds=20))
+    expected_next_expires = format_iso_utc(t_wrong + timedelta(seconds=50))
 
     wrong_idx = (_correct_idx(q1["question"]["id"]) + 1) % 4
     res, _ = engine.answer_question(code, p1, q1["attempt_id"], wrong_idx)
     assert res["is_correct"] is False
-    assert res["cooldown_seconds"] == 10
+    assert res["cooldown_seconds"] == 20
     assert res["cooldown_until"] == expected_cd_until
     q_next = res["next_question"]
     assert q_next is not None
-    assert q_next["cooldown_seconds"] == 10
+    assert q_next["cooldown_seconds"] == 20
     assert q_next["cooldown_until"] == expected_cd_until
     assert q_next["expires_at"] == expected_next_expires
 
@@ -352,45 +352,51 @@ def test_wrong_answer_and_timeout_cooldown_persists_across_reopen_and_region_swi
     # /me также возвращает активный кулдаун
     me = engine.get_player_me(code, p1_tok)
     assert me["cooldown_until"] == expected_cd_until
-    assert me["cooldown_seconds"] == 7
+    assert me["cooldown_seconds"] == 17
 
     # 3. Закрытие и повторное открытие того же региона НЕ сбрасывает кулдаун!
     engine.leave_region(code, p1, "RU-TVE")
-    fake_clock.advance(1)  # t + 4s (осталось 6с)
+    fake_clock.advance(1)  # t + 4s (осталось 16с)
     q_reopen, _ = engine.enter_region(code, p1, "RU-TVE")
     assert q_reopen["cooldown_until"] == expected_cd_until
-    assert q_reopen["cooldown_seconds"] == 6
+    assert q_reopen["cooldown_seconds"] == 16
     with pytest.raises(GameError) as exc:
         engine.answer_question(code, p1, q_reopen["attempt_id"], _correct_idx(q_reopen["question"]["id"]))
     assert exc.value.code == "ANSWER_COOLDOWN"
 
     # 4. Переход на ДРУГОЙ соседний регион (RU-YAR) тоже НЕ сбрасывает кулдаун!
-    fake_clock.advance(1)  # t + 5s (осталось 5с)
+    fake_clock.advance(1)  # t + 5s (осталось 15с)
     q_other, _ = engine.enter_region(code, p1, "RU-YAR")
     assert q_other["cooldown_until"] == expected_cd_until
-    assert q_other["cooldown_seconds"] == 5
+    assert q_other["cooldown_seconds"] == 15
     assert q_other["expires_at"] == expected_next_expires
     with pytest.raises(GameError) as exc:
         engine.answer_question(code, p1, q_other["attempt_id"], _correct_idx(q_other["question"]["id"]))
     assert exc.value.code == "ANSWER_COOLDOWN"
 
-    # 5. Через оставшиеся 5 секунд (t + 10s) кулдаун истёк — верный ответ проходит!
-    fake_clock.advance(5)
+    # Даже через 19 секунд ответ всё ещё блокируется
+    fake_clock.advance(14)  # t + 19s (осталась 1с)
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_other["attempt_id"], _correct_idx(q_other["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    # 5. Через оставшуюся 1 секунду (t + 20s) кулдаун истёк — верный ответ проходит!
+    fake_clock.advance(1)
     ok_res, _ = engine.answer_question(code, p1, q_other["attempt_id"], _correct_idx(q_other["question"]["id"]))
     assert ok_res["is_correct"] is True
     assert ok_res["cooldown_seconds"] == 0
     assert ok_res["cooldown_until"] is None
     assert ok_res["scale_cells"] == [t1, None, None]
 
-    # 6. Истечение 30-секундного таймера тоже включает 10-секундный кулдаун!
+    # 6. Истечение 30-секундного таймера тоже включает 20-секундный кулдаун!
     q_to_timeout = ok_res["next_question"]
     fake_clock.advance(30)
     t_timeout = fake_clock()
     timeout_res = engine.handle_question_timeout(code, q_to_timeout["attempt_id"])
     assert timeout_res["reason"] == "timeout"
     assert timeout_res["is_correct"] is False
-    assert timeout_res["cooldown_seconds"] == 10
-    assert timeout_res["cooldown_until"] == format_iso_utc(t_timeout + timedelta(seconds=10))
+    assert timeout_res["cooldown_seconds"] == 20
+    assert timeout_res["cooldown_until"] == format_iso_utc(t_timeout + timedelta(seconds=20))
     q_after_to = timeout_res["next_question"]
     assert q_after_to is not None
     assert q_after_to["cooldown_until"] == timeout_res["cooldown_until"]
@@ -400,7 +406,7 @@ def test_wrong_answer_and_timeout_cooldown_persists_across_reopen_and_region_swi
         engine.answer_question(code, p1, q_after_to["attempt_id"], _correct_idx(q_after_to["question"]["id"]))
     assert exc.value.code == "ANSWER_COOLDOWN"
 
-    fake_clock.advance(10)
+    fake_clock.advance(20)
     ok_after_to, _ = engine.answer_question(code, p1, q_after_to["attempt_id"], _correct_idx(q_after_to["question"]["id"]))
     assert ok_after_to["is_correct"] is True
 

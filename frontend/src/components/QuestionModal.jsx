@@ -3,7 +3,7 @@ import { AlertTriangle, Clock, Shield, Swords, X } from "lucide-react";
 import { buildTeamsMap, computeServerOffsetMs, getRemainingSeconds } from "../lib/format.js";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
-const DEFAULT_COOLDOWN_SECONDS = 10;
+const FALLBACK_COOLDOWN_SECONDS = 20;
 
 function preventCopyEvent(e) {
   e.preventDefault();
@@ -26,6 +26,7 @@ export default function QuestionModal({
   submitting = false,
   serverOffsetMs = null,
   cooldownUntil = null,
+  cooldownDuration = null,
   cooldownReason = null,
   onCooldownEnd,
   onAnswer,
@@ -44,10 +45,12 @@ export default function QuestionModal({
     () => pickLaterIso(cooldownUntil, questionPayload?.cooldown_until),
     [cooldownUntil, questionPayload?.cooldown_until]
   );
-  const cooldownTotalSeconds =
-    Number(questionPayload?.cooldown_seconds) > 0
-      ? Math.max(DEFAULT_COOLDOWN_SECONDS, Number(questionPayload.cooldown_seconds))
-      : DEFAULT_COOLDOWN_SECONDS;
+  const cooldownTotalSeconds = useMemo(() => {
+    const fromProp = Number(cooldownDuration) || 0;
+    const fromPayload = Number(questionPayload?.cooldown_seconds) || 0;
+    const best = Math.max(fromProp, fromPayload, cooldownRemainingSec);
+    return best > 0 ? best : FALLBACK_COOLDOWN_SECONDS;
+  }, [cooldownDuration, questionPayload?.cooldown_seconds, cooldownRemainingSec]);
 
   const teamsMap = useMemo(() => buildTeamsMap(teams), [teams]);
 

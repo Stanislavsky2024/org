@@ -5,7 +5,7 @@ import { computeServerOffsetMs, getRemainingSeconds } from "../lib/format.js";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
 const BLITZ_DURATION_SECONDS = 60;
-const DEFAULT_COOLDOWN_SECONDS = 10;
+const FALLBACK_COOLDOWN_SECONDS = 20;
 
 function preventCopyEvent(e) {
   e.preventDefault();
@@ -27,6 +27,7 @@ export default function KaliningradModal({
   serverTime = null,
   serverOffsetMs = null,
   cooldownUntil = null,
+  cooldownDuration = null,
   cooldownReason = null,
   ownTeamScore = 0,
   teamName = "",
@@ -55,6 +56,13 @@ export default function KaliningradModal({
     () => pickLaterIso(cooldownUntil, questionPayload?.cooldown_until),
     [cooldownUntil, questionPayload?.cooldown_until]
   );
+
+  const cooldownTotalSeconds = useMemo(() => {
+    const fromProp = Number(cooldownDuration) || 0;
+    const fromPayload = Number(questionPayload?.cooldown_seconds) || 0;
+    const best = Math.max(fromProp, fromPayload, cooldownRemainingSec);
+    return best > 0 ? best : FALLBACK_COOLDOWN_SECONDS;
+  }, [cooldownDuration, questionPayload?.cooldown_seconds, cooldownRemainingSec]);
 
   const effectiveOffsetMs = useMemo(() => {
     if (typeof serverOffsetMs === "number" && Number.isFinite(serverOffsetMs)) {
@@ -355,7 +363,7 @@ export default function KaliningradModal({
           <span className="text-amber-300 font-semibold">
             {isOnCooldown
               ? `Пауза ${cooldownRemainingSec} с`
-              : `Пауза при ошибке: ${DEFAULT_COOLDOWN_SECONDS} с`}
+              : `Пауза при ошибке: ${cooldownTotalSeconds} с`}
           </span>
         </div>
       </div>

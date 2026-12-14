@@ -81,6 +81,7 @@ export default function PlayerRoomPage() {
   const [kaliningradSubmitting, setKaliningradSubmitting] = useState(false);
 
   const [cooldownUntil, setCooldownUntil] = useState(null);
+  const [cooldownDuration, setCooldownDuration] = useState(null);
   const [cooldownReason, setCooldownReason] = useState(null);
 
   // Toast notifications
@@ -99,7 +100,7 @@ export default function PlayerRoomPage() {
     }
   }, []);
 
-  const applyCooldown = useCallback((untilIso, reason = null) => {
+  const applyCooldown = useCallback((untilIso, reason = null, durationSeconds = null) => {
     if (!untilIso) return;
     const nextMs = Date.parse(untilIso);
     if (Number.isNaN(nextMs)) return;
@@ -110,6 +111,11 @@ export default function PlayerRoomPage() {
       }
       return untilIso;
     });
+    if (typeof durationSeconds === "number" && durationSeconds > 0) {
+      setCooldownDuration((prev) =>
+        prev != null && prev > durationSeconds ? prev : durationSeconds
+      );
+    }
     if (reason) {
       setCooldownReason(reason);
     }
@@ -118,6 +124,7 @@ export default function PlayerRoomPage() {
   const handleCooldownEnd = useCallback(() => {
     setHeldRegionQuestion(null);
     setHeldKgdQuestion(null);
+    setCooldownDuration(null);
     setCooldownReason(null);
   }, []);
 
@@ -180,11 +187,15 @@ export default function PlayerRoomPage() {
           setRoom(data.room || null);
           syncServerTime(data.room?.server_time || data.active_question?.server_time);
           if (data.cooldown_until) {
-            applyCooldown(data.cooldown_until);
+            applyCooldown(data.cooldown_until, null, Number(data.cooldown_seconds) || null);
           }
           if (data.active_question) {
             if (data.active_question.cooldown_until) {
-              applyCooldown(data.active_question.cooldown_until);
+              applyCooldown(
+                data.active_question.cooldown_until,
+                null,
+                Number(data.active_question.cooldown_seconds) || null
+              );
             }
             if (data.active_question.mode === "kaliningrad") {
               setKaliningradQuestion(data.active_question);
@@ -378,7 +389,7 @@ export default function PlayerRoomPage() {
       setQuestionSubmitting(false);
       syncServerTime(payload?.server_time);
       if (payload?.cooldown_until) {
-        applyCooldown(payload.cooldown_until);
+        applyCooldown(payload.cooldown_until, null, Number(payload.cooldown_seconds) || null);
       }
       setHeldRegionQuestion(null);
       setActiveQuestion(payload || null);
@@ -393,7 +404,8 @@ export default function PlayerRoomPage() {
       if (hasCooldown) {
         applyCooldown(
           payload.cooldown_until,
-          payload.reason === "timeout" ? "timeout" : "wrong"
+          payload.reason === "timeout" ? "timeout" : "wrong",
+          Number(payload.cooldown_seconds)
         );
       }
 
@@ -453,7 +465,7 @@ export default function PlayerRoomPage() {
       if (!payload) return;
       syncServerTime(payload.server_time);
       if (payload.cooldown_until) {
-        applyCooldown(payload.cooldown_until);
+        applyCooldown(payload.cooldown_until, null, Number(payload.cooldown_seconds) || null);
       }
       setHeldKgdQuestion(null);
       setKaliningradQuestion(payload);
@@ -479,7 +491,8 @@ export default function PlayerRoomPage() {
       if (hasCooldown) {
         applyCooldown(
           payload.cooldown_until,
-          payload.reason === "timeout" ? "timeout" : "wrong"
+          payload.reason === "timeout" ? "timeout" : "wrong",
+          Number(payload.cooldown_seconds)
         );
       }
       if (payload.next_question) {
@@ -546,6 +559,7 @@ export default function PlayerRoomPage() {
       setHeldKgdQuestion(null);
       setKaliningradSubmitting(false);
       setCooldownUntil(null);
+      setCooldownDuration(null);
       setCooldownReason(null);
 
       if (payload?.room) {
@@ -1329,6 +1343,7 @@ export default function PlayerRoomPage() {
         submitting={questionSubmitting}
         serverOffsetMs={serverOffsetMs}
         cooldownUntil={cooldownUntil}
+        cooldownDuration={cooldownDuration}
         cooldownReason={cooldownReason}
         onCooldownEnd={handleCooldownEnd}
         onAnswer={handleQuestionAnswer}
@@ -1344,6 +1359,7 @@ export default function PlayerRoomPage() {
         serverTime={room?.server_time || null}
         serverOffsetMs={serverOffsetMs}
         cooldownUntil={cooldownUntil}
+        cooldownDuration={cooldownDuration}
         cooldownReason={cooldownReason}
         ownTeamScore={kaliningradScore}
         teamName={myTeam?.name || ""}

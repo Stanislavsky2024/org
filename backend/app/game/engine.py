@@ -82,7 +82,7 @@ class GameEngine:
 
     @property
     def wrong_answer_cooldown_seconds(self) -> int:
-        return int(self.app.config.get("WRONG_ANSWER_COOLDOWN_SECONDS", 10))
+        return int(self.app.config.get("WRONG_ANSWER_COOLDOWN_SECONDS", 20))
 
     @property
     def kaliningrad_duration_seconds(self) -> int:
