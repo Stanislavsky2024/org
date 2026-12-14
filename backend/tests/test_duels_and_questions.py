@@ -1,0 +1,505 @@
+"""Тесты Фазы Б: атаки соседей, лимиты 2x2, освобождение слотов, выбывание и неповторяемость вопросов."""
+
+import pytest
+
+from app.extensions import db
+from app.game.graph import KALININGRAD_ID
+from app.game.runtime import GameError
+from app.models import Question, TeamUsedQuestion
+
+
+def _start_playing_room(engine, fake_clock, seed_questions, *, scale_length=3, team_sizes=(3, 3, 2)):
+    snap = engine.create_room(
+        team_count=len(team_sizes),
+        max_players_per_team=5,
+        scale_length=scale_length,
+        duration_minutes=20,
+    )
+    code = snap["code"]
+    team_ids = [t["id"] for t in snap["teams"]]
+    players_by_team = {tid: [] for tid in team_ids}
+
+    for tid, count in zip(team_ids, team_sizes):
+        for i in range(count):
+            p, _ = engine.join_room_player(code, f"Игрок{i}", f"Т{tid}")
+            engine.select_team(code, p["id"], tid)
+            players_by_team[tid].append(p["id"])
+
+    engine.start_selection(code)
+    fake_clock.advance(20)
+
+    # Фиксируем предсказуемые стартовые регионы (BFS >= 3 между ними):
+    # T1 -> RU-MOS, T2 -> RU-VLG (соседи: RU-YAR граничит и с RU-MOS, и с RU-VLG? проверим динамически!)
+    # Выбираем RU-MOS (T1), RU-KIR (T2, dist=3 от MOS? Проверим: MOS-YAR-KOS-KIR -> dist=3!), RU-SAR (T3)
+    starts = ["RU-MOS", "RU-KIR", "RU-KAM"][: len(team_ids)]
+    for tid, start_rid in zip(team_ids, starts):
+        for pid in players_by_team[tid]:
+            engine.vote_starting_region(code, pid, start_rid)
+
+    engine.start_game(code)
+    seed_questions(
+        ["RU-MOS", "RU-TVE", "RU-YAR", "RU-VLA", "RU-KOS", "RU-KIR", "RU-NIZ", "RU-KAM", KALININGRAD_ID],
+        per_region=6,
+    )
+    return code, team_ids, players_by_team
+
+
+def _correct_idx(question_id: int) -> int:
+    return db.session.get(Question, question_id).correct_index
+
+
+def test_only_neighbors_attackable_and_question_hides_correct_index(engine, fake_clock, seed_questions):
+    code, team_ids, players = _start_playing_room(engine, fake_clock, seed_questions, team_sizes=(2, 2))
+    t1, t2 = team_ids
+    p1 = players[t1][0]
+
+    # Нельзя атаковать несоседний регион (RU-KAM не граничит с RU-MOS)
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, p1, "RU-KAM")
+    assert exc.value.code == "REGION_FORBIDDEN"
+
+    # Нельзя атаковать Калининград в обычной фазе
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, p1, KALININGRAD_ID)
+    assert exc.value.code == "REGION_FORBIDDEN"
+
+    # Нельзя войти в собственный неповреждённый и неатакуемый регион
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, p1, "RU-MOS")
+    assert exc.value.code == "REGION_FORBIDDEN"
+
+    # Соседний RU-TVE доступен для атаки
+    q_payload, reg_payload = engine.enter_region(code, p1, "RU-TVE")
+    assert q_payload["region_id"] == "RU-TVE"
+    assert "correct_index" not in q_payload["question"]
+    assert reg_payload["region"]["duel"]["is_active"] is True
+    assert reg_payload["region"]["duel"]["slots"] == {str(t1): 1}
+
+
+def test_limits_2_players_per_team_and_2_teams_per_region_and_leave_preserves_scale(
+    engine, fake_clock, seed_questions
+):
+    code, team_ids, players = _start_playing_room(engine, fake_clock, seed_questions, team_sizes=(3, 3, 2))
+    t1, t2, t3 = team_ids
+
+    # Команда 1 (RU-MOS) входит двумя игроками в соседний RU-VLA
+    q1, _ = engine.enter_region(code, players[t1][0], "RU-VLA")
+    q2, reg = engine.enter_region(code, players[t1][1], "RU-VLA")
+    assert q1["question"]["id"] != q2["question"]["id"]  # одновременные вопросы не повторяются!
+    assert reg["region"]["duel"]["slots"] == {str(t1): 2}
+
+    # Третий игрок команды 1 получает TEAM_SLOTS_FULL
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, players[t1][2], "RU-VLA")
+    assert exc.value.code == "TEAM_SLOTS_FULL"
+
+    # Игрок 1 отвечает верно -> шкала RU-VLA становится [t1, None, None]
+    res, _ = engine.answer_question(code, players[t1][0], q1["attempt_id"], _correct_idx(q1["question"]["id"]))
+    assert res["is_correct"] is True
+    assert res["scale_cells"] == [t1, None, None]
+    assert res["next_question"] is not None
+
+    # Оба игрока команды 1 выходят -> дуэль завершается, промежуточная шкала сохраняется!
+    engine.leave_region(code, players[t1][0], "RU-VLA")
+    leave_payload = engine.leave_region(code, players[t1][1], "RU-VLA")
+    assert leave_payload["region"]["scale_value"] == 1
+    assert leave_payload["region"]["scale_team_id"] == t1
+    assert leave_payload["region"]["duel"]["is_active"] is False
+
+    # Теперь проверяем лимит 2 команды на занятом регионе (слот №1 закреплён за владельцем!)
+    # Подтянем T2 (RU-KIR -> RU-NIZ -> граничит с RU-VLA) и T3 через захват RU-NIZ
+    # Для быстроты: T1 захватывает RU-VLA (осталось 2 верных ответа), затем T2 захватывает RU-NIZ (сосед RU-KIR и RU-VLA)
+    q1b, _ = engine.enter_region(code, players[t1][0], "RU-VLA")
+    for _ in range(2):
+        ans_res, _ = engine.answer_question(
+            code, players[t1][0], q1b["attempt_id"], _correct_idx(q1b["question"]["id"])
+        )
+        q1b = ans_res["next_question"]
+    assert engine.get_room_snapshot(code)["regions"]["RU-VLA"]["owner_team_id"] == t1
+
+    # T2 захватывает RU-NIZ (сосед RU-KIR)
+    q_t2, _ = engine.enter_region(code, players[t2][0], "RU-NIZ")
+    for _ in range(3):
+        ans_res, _ = engine.answer_question(
+            code, players[t2][0], q_t2["attempt_id"], _correct_idx(q_t2["question"]["id"])
+        )
+        q_t2 = ans_res["next_question"]
+    assert engine.get_room_snapshot(code)["regions"]["RU-NIZ"]["owner_team_id"] == t2
+
+    # Даём T3 владение RU-IVA (сосед RU-VLA) напрямую через БД, чтобы проверить 2-ю атаку на занятый регион T1
+    from app.models import Room, RoomRegion
+
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_iva = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-IVA").one()
+    rr_iva.owner_team_id = t3
+    rr_iva.scale_team_id = t3
+    rr_iva.scale_value = 3
+    db.session.commit()
+
+    # T2 атакует занятый T1 регион RU-VLA (защитников 0, но слот №1 за T1!)
+    _, duel_upd = engine.enter_region(code, players[t2][0], "RU-VLA")
+    assert duel_upd["region"]["duel"]["is_active"] is True
+    assert duel_upd["region"]["duel"]["teams"] == [t1, t2]
+    assert duel_upd["region"]["duel"]["attacker_team_id"] == t2
+
+    # T3 пытается третьей войти в занятый RU-VLA -> DUEL_TEAMS_FULL!
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, players[t3][0], "RU-VLA")
+    assert exc.value.code == "DUEL_TEAMS_FULL"
+
+    # А вот сам владелец T1 МОЖЕТ войти в защиту!
+    _, def_upd = engine.enter_region(code, players[t1][0], "RU-VLA")
+    assert def_upd["region"]["duel"]["slots"] == {str(t1): 1, str(t2): 1}
+
+
+def test_disconnect_and_offline_timeout_auto_release_slot(engine, fake_clock, seed_questions):
+    code, team_ids, players = _start_playing_room(engine, fake_clock, seed_questions, team_sizes=(3, 2))
+    t1 = team_ids[0]
+    p1, p2, p3 = players[t1]
+
+    # Регистрируем сокеты для p1 и p2
+    from app.models import Player
+
+    tok1 = db.session.get(Player, p1).session_token
+    tok2 = db.session.get(Player, p2).session_token
+    engine.authenticate_socket_join(sid="sid-1", room_code=code, role="player", player_token=tok1)
+    engine.authenticate_socket_join(sid="sid-2", room_code=code, role="player", player_token=tok2)
+
+    q1, _ = engine.enter_region(code, p1, "RU-TVE")
+    engine.enter_region(code, p2, "RU-TVE")
+
+    # p3 не может войти (2/2 занято)
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, p3, "RU-TVE")
+    assert exc.value.code == "TEAM_SLOTS_FULL"
+
+    # Обрыв связи p1 -> слот автоматически освобождается без штрафа!
+    engine.handle_socket_disconnect("sid-1")
+    snap = engine.get_room_snapshot(code)
+    assert snap["regions"]["RU-TVE"]["duel"]["slots"] == {str(t1): 1}
+
+    # Теперь p3 (без сокета = оффлайн) может войти и ответить верно (+1)
+    q3, _ = engine.enter_region(code, p3, "RU-TVE")
+    ans3, _ = engine.answer_question(code, p3, q3["attempt_id"], _correct_idx(q3["question"]["id"]))
+    assert ans3["scale_cells"] == [t1, None, None]
+    next_attempt_id = ans3["next_question"]["attempt_id"]
+
+    # Срабатывает 30с таймаут у оффлайн-игрока p3 -> штраф (-1 до 0) И слот автоматически освобождён!
+    timeout_res = engine.handle_question_timeout(code, next_attempt_id)
+    assert timeout_res["reason"] == "timeout"
+    assert timeout_res["is_correct"] is False
+    assert timeout_res["scale_cells"] == [None, None, None]
+    assert timeout_res["battle_ended"] is True
+    assert timeout_res["battle_end_reason"] == "disconnected"
+    assert timeout_res["next_question"] is None
+
+    snap_after = engine.get_room_snapshot(code)
+    assert snap_after["regions"]["RU-TVE"]["duel"]["slots"] == {str(t1): 1}  # остался только онлайн p2
+
+
+def test_elimination_at_zero_regions_and_soft_question_pool_reset(engine, fake_clock, seed_questions):
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=1, team_sizes=(2, 2)
+    )
+    t1, t2 = team_ids
+    p1 = players[t1][0]
+    p2 = players[t2][0]
+
+    # Сделаем RU-TVE единственным регионом команды 2 (заменив RU-KIR), чтобы T1 (RU-MOS) граничила с T2!
+    from app.models import Room, RoomRegion
+
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_kir = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-KIR").one()
+    rr_kir.owner_team_id = None
+    rr_kir.scale_team_id = None
+    rr_kir.scale_value = 0
+    rr_tve = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TVE").one()
+    rr_tve.owner_team_id = t2
+    rr_tve.scale_team_id = t2
+    rr_tve.scale_value = 1
+    db.session.commit()
+
+    # T1 атакует RU-TVE (L=1: 1 верный ответ сбивает до 0, 2-й захватывает и выбивает T2!)
+    q, _ = engine.enter_region(code, p1, "RU-TVE")
+    res1, upd1 = engine.answer_question(code, p1, q["attempt_id"], _correct_idx(q["question"]["id"]))
+    assert upd1["captured"] is False
+    assert res1["next_question"] is not None
+
+    q2 = res1["next_question"]
+    res2, upd2 = engine.answer_question(code, p1, q2["attempt_id"], _correct_idx(q2["question"]["id"]))
+    assert upd2["captured"] is True
+    assert upd2["captured_by_team_id"] == t1
+    assert upd2["eliminated_team_id"] == t2
+    assert res2["battle_ended"] is True
+    assert res2["battle_end_reason"] == "captured"
+
+    # Выбывшая команда 2 больше не может входить в регионы
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, p2, "RU-MOS")
+    assert exc.value.code == "FORBIDDEN"
+
+    # Проверяем неповторяемость вопросов и мягкий сброс ТОЛЬКО для пары (t1, RU-YAR)
+    # В RU-YAR 6 вопросов; в RU-TVE уже использовано 2 вопроса командой t1
+    used_tve_before = (
+        db.session.query(TeamUsedQuestion)
+        .join(Question, Question.id == TeamUsedQuestion.question_id)
+        .filter(TeamUsedQuestion.team_id == t1, Question.region_id == "RU-TVE")
+        .count()
+    )
+    assert used_tve_before == 2
+
+    # Команда t1 отвечает неправильно на все 6 вопросов RU-YAR (чтобы не захватить при L=1),
+    # собирая 6 уникальных question_id, а 7-й вызывает мягкий сброс для (t1, RU-YAR)!
+    q_yar, _ = engine.enter_region(code, p1, "RU-YAR")
+    seen_ids = []
+    for _ in range(6):
+        qid = q_yar["question"]["id"]
+        seen_ids.append(qid)
+        wrong_idx = (_correct_idx(qid) + 1) % 4
+        r, _ = engine.answer_question(code, p1, q_yar["attempt_id"], wrong_idx)
+        assert r["cooldown_seconds"] == 10
+        assert r["cooldown_until"] is not None
+        fake_clock.advance(10)
+        q_yar = r["next_question"]
+
+    assert len(set(seen_ids)) == 6  # все 6 уникальны!
+    # 7-й вопрос выдан после мягкого сброса истории (t1, RU-YAR)
+    assert q_yar is not None
+    assert q_yar["question"]["id"] in set(seen_ids)
+
+    # При этом история (t1, RU-TVE) НЕ затронута!
+    used_tve_after = (
+        db.session.query(TeamUsedQuestion)
+        .join(Question, Question.id == TeamUsedQuestion.question_id)
+        .filter(TeamUsedQuestion.team_id == t1, Question.region_id == "RU-TVE")
+        .count()
+    )
+    assert used_tve_after == 2
+
+
+def test_solo_owner_restoration_via_engine_closes_modal_when_full(engine, fake_clock, seed_questions):
+    code, team_ids, players = _start_playing_room(engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2))
+    t1, t2 = team_ids
+    p1 = players[t1][0]
+
+    # Повредим собственный регион команды 1 (RU-MOS): 1/3 без активного захватчика
+    from app.models import Room, RoomRegion
+
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_mos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-MOS").one()
+    rr_mos.scale_team_id = t1
+    rr_mos.scale_value = 1
+    db.session.commit()
+
+    # Владелец может войти в повреждённый регион и восстановить шкалу
+    q1, _ = engine.enter_region(code, p1, "RU-MOS")
+    # Ошибка в одиночном восстановлении: 1 -> 0 (+ 10с кулдаун)
+    r_wrong, _ = engine.answer_question(code, p1, q1["attempt_id"], (_correct_idx(q1["question"]["id"]) + 1) % 4)
+    assert r_wrong["scale_cells"] == [None, None, None]
+    assert r_wrong["battle_ended"] is False
+    assert r_wrong["cooldown_seconds"] == 10
+    fake_clock.advance(10)
+
+    # 3 верных ответа: 0 -> 1 -> 2 -> 3 (полностью восстановлено, модалка закрывается!)
+    cur_q = r_wrong["next_question"]
+    for step in range(1, 4):
+        r, upd = engine.answer_question(code, p1, cur_q["attempt_id"], _correct_idx(cur_q["question"]["id"]))
+        assert r["scale_cells"] == [t1] * step + [None] * (3 - step)
+        assert upd["captured"] is False  # владелец не менялся
+        cur_q = r["next_question"]
+    assert r["battle_ended"] is True
+    assert r["battle_end_reason"] == "captured"
+    assert cur_q is None
+
+
+def test_wrong_answer_and_timeout_cooldown_persists_across_reopen_and_region_switch(
+    engine, fake_clock, seed_questions
+):
+    from datetime import timedelta
+
+    from app.game.runtime import format_iso_utc
+    from app.models import Player
+
+    code, team_ids, players = _start_playing_room(engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2))
+    t1 = team_ids[0]
+    p1 = players[t1][0]
+    p1_tok = db.session.get(Player, p1).session_token
+    engine.authenticate_socket_join(sid="sid-cd-1", room_code=code, role="player", player_token=p1_tok)
+
+    # 1. Вход в RU-TVE и неверный ответ -> кулдаун ровно 10с, таймер следующего вопроса отложен на +10с
+    q1, _ = engine.enter_region(code, p1, "RU-TVE")
+    t_wrong = fake_clock()
+    expected_cd_until = format_iso_utc(t_wrong + timedelta(seconds=10))
+    expected_next_expires = format_iso_utc(t_wrong + timedelta(seconds=40))
+
+    wrong_idx = (_correct_idx(q1["question"]["id"]) + 1) % 4
+    res, _ = engine.answer_question(code, p1, q1["attempt_id"], wrong_idx)
+    assert res["is_correct"] is False
+    assert res["cooldown_seconds"] == 10
+    assert res["cooldown_until"] == expected_cd_until
+    q_next = res["next_question"]
+    assert q_next is not None
+    assert q_next["cooldown_seconds"] == 10
+    assert q_next["cooldown_until"] == expected_cd_until
+    assert q_next["expires_at"] == expected_next_expires
+
+    # 2. Попытка ответить через 3 секунды отклоняется с ANSWER_COOLDOWN без потери попытки
+    fake_clock.advance(3)
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_next["attempt_id"], _correct_idx(q_next["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    # /me также возвращает активный кулдаун
+    me = engine.get_player_me(code, p1_tok)
+    assert me["cooldown_until"] == expected_cd_until
+    assert me["cooldown_seconds"] == 7
+
+    # 3. Закрытие и повторное открытие того же региона НЕ сбрасывает кулдаун!
+    engine.leave_region(code, p1, "RU-TVE")
+    fake_clock.advance(1)  # t + 4s (осталось 6с)
+    q_reopen, _ = engine.enter_region(code, p1, "RU-TVE")
+    assert q_reopen["cooldown_until"] == expected_cd_until
+    assert q_reopen["cooldown_seconds"] == 6
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_reopen["attempt_id"], _correct_idx(q_reopen["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    # 4. Переход на ДРУГОЙ соседний регион (RU-YAR) тоже НЕ сбрасывает кулдаун!
+    fake_clock.advance(1)  # t + 5s (осталось 5с)
+    q_other, _ = engine.enter_region(code, p1, "RU-YAR")
+    assert q_other["cooldown_until"] == expected_cd_until
+    assert q_other["cooldown_seconds"] == 5
+    assert q_other["expires_at"] == expected_next_expires
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_other["attempt_id"], _correct_idx(q_other["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    # 5. Через оставшиеся 5 секунд (t + 10s) кулдаун истёк — верный ответ проходит!
+    fake_clock.advance(5)
+    ok_res, _ = engine.answer_question(code, p1, q_other["attempt_id"], _correct_idx(q_other["question"]["id"]))
+    assert ok_res["is_correct"] is True
+    assert ok_res["cooldown_seconds"] == 0
+    assert ok_res["cooldown_until"] is None
+    assert ok_res["scale_cells"] == [t1, None, None]
+
+    # 6. Истечение 30-секундного таймера тоже включает 10-секундный кулдаун!
+    q_to_timeout = ok_res["next_question"]
+    fake_clock.advance(30)
+    t_timeout = fake_clock()
+    timeout_res = engine.handle_question_timeout(code, q_to_timeout["attempt_id"])
+    assert timeout_res["reason"] == "timeout"
+    assert timeout_res["is_correct"] is False
+    assert timeout_res["cooldown_seconds"] == 10
+    assert timeout_res["cooldown_until"] == format_iso_utc(t_timeout + timedelta(seconds=10))
+    q_after_to = timeout_res["next_question"]
+    assert q_after_to is not None
+    assert q_after_to["cooldown_until"] == timeout_res["cooldown_until"]
+
+    # Сразу после таймаута ответить нельзя
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_after_to["attempt_id"], _correct_idx(q_after_to["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    fake_clock.advance(10)
+    ok_after_to, _ = engine.answer_question(code, p1, q_after_to["attempt_id"], _correct_idx(q_after_to["question"]["id"]))
+    assert ok_after_to["is_correct"] is True
+
+
+def test_full_enemy_region_capture_scale_progression_and_elimination_l3(
+    app, engine, fake_clock, seed_questions
+):
+    """Интеграционный тест полного отъёма соседнего вражеского региона (L=3) до смены владельца и выбывания."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2)
+    )
+    team_k, team_z = team_ids
+    pk = players[team_k][0]
+    pz = players[team_z][0]
+
+    # Делаем RU-TVE (сосед RU-MOS команды K) единственным регионом команды Z со шкалой [Z, Z, Z]
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_kir = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-KIR").one()
+    rr_kir.owner_team_id = None
+    rr_kir.scale_team_id = None
+    rr_kir.scale_value = 0
+
+    rr_tve = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TVE").one()
+    rr_tve.owner_team_id = team_z
+    rr_tve.scale_team_id = team_z
+    rr_tve.scale_value = 3
+    db.session.commit()
+
+    # 1. Граф возвращает вражеский соседний регион RU-TVE среди доступных целей команды K
+    assert "RU-TVE" in engine.graph.attackable_regions(["RU-MOS"])
+
+    # Подключаем защитника Z по сокету, чтобы проверить уведомление о потере региона
+    tok_z = db.session.get(Player, pz).session_token
+    c_z = socketio.test_client(app)
+    c_z.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_z})
+    c_z.get_received()
+
+    # 2. Команда K атакует вражеский RU-TVE, защитник Z тоже входит в защиту
+    q_k, upd_enter = engine.enter_region(code, pk, "RU-TVE")
+    assert upd_enter["region"]["owner_team_id"] == team_z
+    assert upd_enter["region"]["duel"]["is_active"] is True
+    assert upd_enter["region"]["duel"]["teams"] == [team_z, team_k]
+    assert upd_enter["region"]["duel"]["attacker_team_id"] == team_k
+
+    c_z.emit("region:enter", {"region_id": "RU-TVE"})
+    c_z.get_received()
+
+    # 3. Проходим всю шкалу L=3: [Z,Z,Z] -> [Z,Z,0] -> [Z,0,0] -> [0,0,0] -> [K,0,0] -> [K,K,0] -> [K,K,K]
+    expected_steps = [
+        ([team_z, team_z, None], team_z, False),
+        ([team_z, None, None], team_z, False),
+        ([None, None, None], team_z, False),
+        ([team_k, None, None], team_z, False),
+        ([team_k, team_k, None], team_z, False),
+        ([team_k, team_k, team_k], team_k, True),
+    ]
+
+    cur_q = q_k
+    last_res = None
+    last_upd = None
+    for expected_cells, expected_owner, expected_captured in expected_steps:
+        last_res, last_upd = engine.answer_question(
+            code, pk, cur_q["attempt_id"], _correct_idx(cur_q["question"]["id"])
+        )
+        assert last_res["is_correct"] is True
+        assert last_res["scale_cells"] == expected_cells
+        assert last_res["owner_team_id"] == expected_owner
+        assert last_upd["captured"] is expected_captured
+        cur_q = last_res["next_question"]
+
+    # 4. Проверяем смену владельца, счётчики территорий и выбывание команды Z (0 регионов)
+    assert last_res["battle_ended"] is True
+    assert last_res["battle_end_reason"] == "captured"
+    assert last_upd["captured_by_team_id"] == team_k
+    assert last_upd["eliminated_team_id"] == team_z
+    assert cur_q is None
+
+    teams_by_id = {t["id"]: t for t in last_upd["teams"]}
+    assert teams_by_id[team_k]["regions_count"] == 2
+    assert teams_by_id[team_k]["is_eliminated"] is False
+    assert teams_by_id[team_z]["regions_count"] == 0
+    assert teams_by_id[team_z]["is_eliminated"] is True
+
+    # Защитник Z получил уведомление о проигрыше битвы
+    z_evs = c_z.get_received()
+    assert any(
+        e["name"] == "question:result"
+        and e["args"][0]["battle_ended"] is True
+        and e["args"][0]["battle_end_reason"] == "lost"
+        for e in z_evs
+    )
+
+    # Выбывшая команда Z больше не может атаковать
+    with pytest.raises(GameError) as exc:
+        engine.enter_region(code, pz, "RU-MOS")
+    assert exc.value.code == "FORBIDDEN"
+
+    c_z.disconnect()
+

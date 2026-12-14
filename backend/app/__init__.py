@@ -1,4 +1,4 @@
-"""Application factory Flask-приложения «Битва за регионы: Культурный десант»."""
+"""Application factory Flask-приложения «Гонка за регионами»."""
 
 from __future__ import annotations
 

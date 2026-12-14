@@ -1,0 +1,237 @@
+"""Интеграционные тесты REST API (admin + public) и Socket.IO обработчиков."""
+
+from app.extensions import db, socketio
+from app.game.graph import KALININGRAD_ID
+from app.models import Question
+
+
+def test_admin_auth_and_room_crud_rest(client, admin_headers):
+    # Неверный пароль -> 401 UNAUTHORIZED
+    res_bad = client.post("/api/admin/login", json={"password": "wrong"})
+    assert res_bad.status_code == 401
+    assert res_bad.get_json()["error"] == "UNAUTHORIZED"
+
+    # Без токена -> 401
+    assert client.get("/api/admin/rooms").status_code == 401
+
+    # Создание комнаты
+    res_create = client.post(
+        "/api/admin/rooms",
+        headers=admin_headers,
+        json={"team_count": 3, "max_players_per_team": 2, "scale_length": 2, "duration_minutes": 15},
+    )
+    assert res_create.status_code == 201
+    body = res_create.get_json()
+    code = body["room"]["code"]
+    assert body["join_path"] == f"/room/{code}"
+    assert body["projector_path"] == f"/projector/{code}"
+    assert len(body["room"]["regions"]) == 82
+    assert len(body["room"]["teams"]) == 3
+    assert body["room"]["config"]["duration_seconds"] == 900
+
+    # Список комнат и публичный GET
+    res_list = client.get("/api/admin/rooms", headers=admin_headers)
+    assert res_list.status_code == 200
+    assert res_list.get_json()["rooms"][0]["code"] == code
+
+    res_pub = client.get(f"/api/rooms/{code}")
+    assert res_pub.status_code == 200
+    assert res_pub.get_json()["room"]["code"] == code
+
+    # Несуществующая комната -> 404 NOT_FOUND
+    res_404 = client.get("/api/rooms/NOPE99")
+    assert res_404.status_code == 404
+    assert res_404.get_json()["error"] == "NOT_FOUND"
+
+
+def test_player_join_session_recovery_and_full_socket_flow(
+    app, client, engine, fake_clock, admin_token, admin_headers, seed_questions
+):
+    seed_questions(["RU-MOS", "RU-TVE", "RU-SVE", KALININGRAD_ID], per_region=5)
+
+    # 1. Админ создаёт комнату на 2 команды по 1 игроку (max_players_per_team=1)
+    res_room = client.post(
+        "/api/admin/rooms",
+        headers=admin_headers,
+        json={"team_count": 2, "max_players_per_team": 1, "scale_length": 2, "duration_minutes": 20},
+    )
+    code = res_room.get_json()["room"]["code"]
+    t1 = res_room.get_json()["room"]["teams"][0]["id"]
+    t2 = res_room.get_json()["room"]["teams"][1]["id"]
+
+    # 2. Регистрация двух игроков через REST
+    j1 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Иван", "last_name": "Петров"})
+    j2 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Мария", "last_name": "Иванова"})
+    assert j1.status_code == 201 and j2.status_code == 201
+    p1_tok = j1.get_json()["player"]["session_token"]
+    p2_tok = j2.get_json()["player"]["session_token"]
+
+    # Восстановление сессии через /me
+    me_bad = client.get(f"/api/rooms/{code}/me", headers={"X-Player-Token": "invalid"})
+    assert me_bad.status_code == 401
+    me_ok = client.get(f"/api/rooms/{code}/me", headers={"X-Player-Token": p1_tok})
+    assert me_ok.status_code == 200
+    assert me_ok.get_json()["player"]["first_name"] == "Иван"
+    assert me_ok.get_json()["active_question"] is None
+
+    # 3. Подключение Socket.IO клиентов (p1, p2, admin, projector)
+    c1 = socketio.test_client(app)
+    c2 = socketio.test_client(app)
+    c_admin = socketio.test_client(app)
+    c_proj = socketio.test_client(app)
+
+    # Неверный токен админа -> room:error UNAUTHORIZED
+    c_admin.emit("room:join", {"room_code": code, "role": "admin", "admin_token": "bad"})
+    err_ev = c_admin.get_received()
+    assert err_ev[0]["name"] == "room:error"
+    assert err_ev[0]["args"][0]["code"] == "UNAUTHORIZED"
+
+    # Корректный вход всех клиентов
+    c_admin.emit("room:join", {"room_code": code, "role": "admin", "admin_token": admin_token})
+    c_proj.emit("room:join", {"room_code": code, "role": "projector"})
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": p1_tok})
+    c2.emit("room:join", {"room_code": code, "role": "player", "player_token": p2_tok})
+
+    assert any(e["name"] == "room:state" for e in c1.get_received())
+    c2.get_received()
+    c_proj.get_received()
+
+    # 4. Выбор команды в лобби, проверка TEAM_FULL и выхода (team_id=None)
+    c1.emit("lobby:select_team", {"team_id": t1})
+    c2.emit("lobby:select_team", {"team_id": t1})  # Лимит 1 -> TEAM_FULL
+    rec2 = c2.get_received()
+    assert any(e["name"] == "room:error" and e["args"][0]["code"] == "TEAM_FULL" for e in rec2)
+
+    # c1 выходит -> c2 входит -> c1 занимает t2 -> затем меняются обратно
+    c1.emit("lobby:select_team", {"team_id": None})
+    c1.emit("lobby:select_team", {"team_id": t1})
+    c2.emit("lobby:select_team", {"team_id": t2})
+    c1.get_received()
+    c2.get_received()
+
+    # 5. Админ запускает Фазу А
+    res_sel = client.post(f"/api/admin/rooms/{code}/start-selection", headers=admin_headers)
+    assert res_sel.status_code == 200
+    assert res_sel.get_json()["room"]["status"] == "starting_selection"
+
+    fake_clock.advance(20)
+    c1.emit("selection:vote", {"region_id": "RU-MOS"})
+    c2.emit("selection:vote", {"region_id": "RU-SVE"})
+    sel_evs = c_proj.get_received()
+    assert any(e["name"] == "selection:updated" for e in sel_evs)
+
+    # 6. Админ запускает основную игру (Фаза Б)
+    res_start = client.post(f"/api/admin/rooms/{code}/start-game", headers=admin_headers)
+    assert res_start.status_code == 200
+    assert res_start.get_json()["room"]["status"] == "playing"
+
+    # p1 входит в атаку на соседнюю RU-TVE
+    c1.get_received()
+    c1.emit("region:enter", {"region_id": "RU-TVE"})
+    rec1 = c1.get_received()
+    q_ev = next(e for e in rec1 if e["name"] == "question:assigned")
+    q_payload = q_ev["args"][0]
+    assert q_payload["region_id"] == "RU-TVE"
+
+    # Проверка восстановления active_question через /api/rooms/{code}/me
+    me_active = client.get(f"/api/rooms/{code}/me", headers={"X-Player-Token": p1_tok})
+    assert me_active.get_json()["active_question"]["attempt_id"] == q_payload["attempt_id"]
+
+    # Ответ на 2 вопроса (scale_length=2) -> захват RU-TVE!
+    for _ in range(2):
+        qid = q_payload["question"]["id"]
+        correct_idx = db.session.get(Question, qid).correct_index
+        c1.emit("question:answer", {"attempt_id": q_payload["attempt_id"], "option_index": correct_idx})
+        ans_evs = c1.get_received()
+        res_ev = next(e for e in ans_evs if e["name"] == "question:result")["args"][0]
+        q_payload = res_ev["next_question"]
+    assert res_ev["battle_ended"] is True
+    assert res_ev["battle_end_reason"] == "captured"
+
+    # 7. Админ запускает блиц «Калининград» (Фаза В) и затем завершает игру (Фаза Г)
+    res_kgd = client.post(f"/api/admin/rooms/{code}/start-kaliningrad", headers=admin_headers)
+    assert res_kgd.status_code == 200
+    assert res_kgd.get_json()["room"]["timers"]["kaliningrad_status"] == "active"
+
+    c_proj.get_received()
+    res_fin = client.post(f"/api/admin/rooms/{code}/finish", headers=admin_headers)
+    assert res_fin.status_code == 200
+    assert res_fin.get_json()["room"]["status"] == "finished"
+
+    fin_evs = c_proj.get_received()
+    game_fin = next(e for e in fin_evs if e["name"] == "game:finished")["args"][0]
+    assert game_fin["leaderboard"]["teams"][0]["team_id"] == t1
+    assert game_fin["leaderboard"]["teams"][0]["regions_count"] == 2
+
+    c1.disconnect()
+    c2.disconnect()
+    c_admin.disconnect()
+    c_proj.disconnect()
+
+
+def test_socket_disconnect_releases_region_slot_and_broadcasts_update(
+    app, client, engine, fake_clock, admin_headers, seed_questions
+):
+    seed_questions(["RU-MOS", "RU-TVE", "RU-SVE"], per_region=4)
+
+    res_room = client.post(
+        "/api/admin/rooms",
+        headers=admin_headers,
+        json={"team_count": 2, "max_players_per_team": 3, "scale_length": 3, "duration_minutes": 20},
+    )
+    code = res_room.get_json()["room"]["code"]
+    t1 = res_room.get_json()["room"]["teams"][0]["id"]
+    t2 = res_room.get_json()["room"]["teams"][1]["id"]
+
+    j1 = client.post(f"/api/rooms/{code}/join", json={"first_name": "А", "last_name": "Один"}).get_json()
+    j2 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Б", "last_name": "Два"}).get_json()
+    j3 = client.post(f"/api/rooms/{code}/join", json={"first_name": "В", "last_name": "Три"}).get_json()
+    j4 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Г", "last_name": "Четыре"}).get_json()
+
+    engine.select_team(code, j1["player"]["id"], t1)
+    engine.select_team(code, j2["player"]["id"], t1)
+    engine.select_team(code, j3["player"]["id"], t1)
+    engine.select_team(code, j4["player"]["id"], t2)
+
+    engine.start_selection(code)
+    fake_clock.advance(20)
+    for pid in (j1["player"]["id"], j2["player"]["id"], j3["player"]["id"]):
+        engine.vote_starting_region(code, pid, "RU-MOS")
+    engine.vote_starting_region(code, j4["player"]["id"], "RU-SVE")
+    engine.start_game(code)
+
+    c1 = socketio.test_client(app)
+    c2 = socketio.test_client(app)
+    c3 = socketio.test_client(app)
+    c_proj = socketio.test_client(app)
+
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": j1["player"]["session_token"]})
+    c2.emit("room:join", {"room_code": code, "role": "player", "player_token": j2["player"]["session_token"]})
+    c3.emit("room:join", {"room_code": code, "role": "player", "player_token": j3["player"]["session_token"]})
+    c_proj.emit("room:join", {"room_code": code, "role": "projector"})
+
+    c1.emit("region:enter", {"region_id": "RU-TVE"})
+    c2.emit("region:enter", {"region_id": "RU-TVE"})
+    c3.get_received()
+    c_proj.get_received()
+
+    # 3-й игрок команды 1 заблокирован (2/2)
+    c3.emit("region:enter", {"region_id": "RU-TVE"})
+    err = next(e for e in c3.get_received() if e["name"] == "room:error")["args"][0]
+    assert err["code"] == "TEAM_SLOTS_FULL"
+
+    # c1 отключается -> слот освобождается и проектор получает region:updated
+    c1.disconnect()
+    proj_evs = c_proj.get_received()
+    upd = next(e for e in proj_evs if e["name"] == "region:updated")["args"][0]
+    assert upd["region_id"] == "RU-TVE"
+    assert upd["region"]["duel"]["slots"] == {str(t1): 1}
+
+    # Теперь c3 успешно занимает освободившийся слот!
+    c3.emit("region:enter", {"region_id": "RU-TVE"})
+    assert any(e["name"] == "question:assigned" for e in c3.get_received())
+
+    c2.disconnect()
+    c3.disconnect()
+    c_proj.disconnect()
+
