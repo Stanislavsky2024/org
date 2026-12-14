@@ -1,0 +1,494 @@
+[
+  {
+    "id": "RU-BEL",
+    "name": "Белгородская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KRS", "RU-VOR"]
+  },
+  {
+    "id": "RU-BRY",
+    "name": "Брянская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KLU", "RU-KRS", "RU-ORL", "RU-SMO"]
+  },
+  {
+    "id": "RU-VLA",
+    "name": "Владимирская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-IVA", "RU-MOS", "RU-NIZ", "RU-RYA", "RU-YAR"]
+  },
+  {
+    "id": "RU-VOR",
+    "name": "Воронежская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-BEL", "RU-KRS", "RU-LIP", "RU-ROS", "RU-SAR", "RU-TAM", "RU-VGG"]
+  },
+  {
+    "id": "RU-IVA",
+    "name": "Ивановская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KOS", "RU-NIZ", "RU-VLA", "RU-YAR"]
+  },
+  {
+    "id": "RU-KLU",
+    "name": "Калужская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-BRY", "RU-MOS", "RU-ORL", "RU-SMO", "RU-TUL"]
+  },
+  {
+    "id": "RU-KOS",
+    "name": "Костромская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-IVA", "RU-KIR", "RU-NIZ", "RU-VLG", "RU-YAR"]
+  },
+  {
+    "id": "RU-KRS",
+    "name": "Курская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-BEL", "RU-BRY", "RU-LIP", "RU-ORL", "RU-VOR"]
+  },
+  {
+    "id": "RU-LIP",
+    "name": "Липецкая область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KRS", "RU-ORL", "RU-RYA", "RU-TAM", "RU-TUL", "RU-VOR"]
+  },
+  {
+    "id": "RU-MOS",
+    "name": "Московская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KLU", "RU-RYA", "RU-SMO", "RU-TUL", "RU-TVE", "RU-VLA", "RU-YAR"]
+  },
+  {
+    "id": "RU-ORL",
+    "name": "Орловская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-BRY", "RU-KLU", "RU-KRS", "RU-LIP", "RU-TUL"]
+  },
+  {
+    "id": "RU-RYA",
+    "name": "Рязанская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-LIP", "RU-MO", "RU-MOS", "RU-NIZ", "RU-PNZ", "RU-TAM", "RU-TUL", "RU-VLA"]
+  },
+  {
+    "id": "RU-SMO",
+    "name": "Смоленская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-BRY", "RU-KLU", "RU-MOS", "RU-PSK", "RU-TVE"]
+  },
+  {
+    "id": "RU-TAM",
+    "name": "Тамбовская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-LIP", "RU-PNZ", "RU-RYA", "RU-SAR", "RU-VOR"]
+  },
+  {
+    "id": "RU-TVE",
+    "name": "Тверская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-MOS", "RU-NGR", "RU-PSK", "RU-SMO", "RU-VLG", "RU-YAR"]
+  },
+  {
+    "id": "RU-TUL",
+    "name": "Тульская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-KLU", "RU-LIP", "RU-MOS", "RU-ORL", "RU-RYA"]
+  },
+  {
+    "id": "RU-YAR",
+    "name": "Ярославская область",
+    "federal_district": "ЦФО",
+    "neighbors": ["RU-IVA", "RU-KOS", "RU-MOS", "RU-TVE", "RU-VLA", "RU-VLG"]
+  },
+  {
+    "id": "RU-ARK",
+    "name": "Архангельская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-KIR", "RU-KO", "RU-KR", "RU-NEN", "RU-VLG"]
+  },
+  {
+    "id": "RU-VLG",
+    "name": "Вологодская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-ARK", "RU-KIR", "RU-KOS", "RU-KR", "RU-LEN", "RU-NGR", "RU-TVE", "RU-YAR"]
+  },
+  {
+    "id": "RU-KGD",
+    "name": "Калининградская область",
+    "federal_district": "СЗФО",
+    "neighbors": []
+  },
+  {
+    "id": "RU-KR",
+    "name": "Республика Карелия",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-ARK", "RU-LEN", "RU-MUR", "RU-VLG"]
+  },
+  {
+    "id": "RU-KO",
+    "name": "Республика Коми",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-ARK", "RU-KHM", "RU-KIR", "RU-NEN", "RU-PER", "RU-SVE", "RU-YAN"]
+  },
+  {
+    "id": "RU-LEN",
+    "name": "Ленинградская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-KR", "RU-NGR", "RU-PSK", "RU-VLG"]
+  },
+  {
+    "id": "RU-MUR",
+    "name": "Мурманская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-KR"]
+  },
+  {
+    "id": "RU-NEN",
+    "name": "Ненецкий автономный округ",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-ARK", "RU-KO", "RU-YAN"]
+  },
+  {
+    "id": "RU-NGR",
+    "name": "Новгородская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-LEN", "RU-PSK", "RU-TVE", "RU-VLG"]
+  },
+  {
+    "id": "RU-PSK",
+    "name": "Псковская область",
+    "federal_district": "СЗФО",
+    "neighbors": ["RU-LEN", "RU-NGR", "RU-SMO", "RU-TVE"]
+  },
+  {
+    "id": "RU-AD",
+    "name": "Республика Адыгея",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-KDA"]
+  },
+  {
+    "id": "RU-AST",
+    "name": "Астраханская область",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-KL", "RU-VGG"]
+  },
+  {
+    "id": "RU-VGG",
+    "name": "Волгоградская область",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-AST", "RU-KL", "RU-ROS", "RU-SAR", "RU-VOR"]
+  },
+  {
+    "id": "RU-KL",
+    "name": "Республика Калмыкия",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-AST", "RU-DA", "RU-ROS", "RU-STA", "RU-VGG"]
+  },
+  {
+    "id": "RU-KDA",
+    "name": "Краснодарский край",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-AD", "RU-CR", "RU-KC", "RU-ROS", "RU-STA"]
+  },
+  {
+    "id": "RU-CR",
+    "name": "Республика Крым",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-KDA"]
+  },
+  {
+    "id": "RU-ROS",
+    "name": "Ростовская область",
+    "federal_district": "ЮФО",
+    "neighbors": ["RU-KDA", "RU-KL", "RU-STA", "RU-VGG", "RU-VOR"]
+  },
+  {
+    "id": "RU-DA",
+    "name": "Республика Дагестан",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-CE", "RU-KL", "RU-STA"]
+  },
+  {
+    "id": "RU-IN",
+    "name": "Республика Ингушетия",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-CE", "RU-SE"]
+  },
+  {
+    "id": "RU-KB",
+    "name": "Кабардино-Балкарская Республика",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-KC", "RU-SE", "RU-STA"]
+  },
+  {
+    "id": "RU-KC",
+    "name": "Карачаево-Черкесская Республика",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-KB", "RU-KDA", "RU-STA"]
+  },
+  {
+    "id": "RU-SE",
+    "name": "Республика Северная Осетия — Алания",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-CE", "RU-IN", "RU-KB", "RU-STA"]
+  },
+  {
+    "id": "RU-STA",
+    "name": "Ставропольский край",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-CE", "RU-DA", "RU-KB", "RU-KC", "RU-KDA", "RU-KL", "RU-ROS", "RU-SE"]
+  },
+  {
+    "id": "RU-CE",
+    "name": "Чеченская Республика",
+    "federal_district": "СКФО",
+    "neighbors": ["RU-DA", "RU-IN", "RU-SE", "RU-STA"]
+  },
+  {
+    "id": "RU-BA",
+    "name": "Республика Башкортостан",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-CHE", "RU-ORE", "RU-PER", "RU-SVE", "RU-TA", "RU-UD"]
+  },
+  {
+    "id": "RU-KIR",
+    "name": "Кировская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-ARK", "RU-KO", "RU-KOS", "RU-ME", "RU-NIZ", "RU-PER", "RU-TA", "RU-UD", "RU-VLG"]
+  },
+  {
+    "id": "RU-ME",
+    "name": "Республика Марий Эл",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-CU", "RU-KIR", "RU-NIZ", "RU-TA"]
+  },
+  {
+    "id": "RU-MO",
+    "name": "Республика Мордовия",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-CU", "RU-NIZ", "RU-PNZ", "RU-RYA", "RU-ULY"]
+  },
+  {
+    "id": "RU-NIZ",
+    "name": "Нижегородская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-CU", "RU-IVA", "RU-KIR", "RU-KOS", "RU-ME", "RU-MO", "RU-RYA", "RU-VLA"]
+  },
+  {
+    "id": "RU-ORE",
+    "name": "Оренбургская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-BA", "RU-CHE", "RU-SAM", "RU-TA"]
+  },
+  {
+    "id": "RU-PNZ",
+    "name": "Пензенская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-MO", "RU-RYA", "RU-SAR", "RU-TAM", "RU-ULY"]
+  },
+  {
+    "id": "RU-PER",
+    "name": "Пермский край",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-BA", "RU-KIR", "RU-KO", "RU-SVE", "RU-UD"]
+  },
+  {
+    "id": "RU-SAM",
+    "name": "Самарская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-ORE", "RU-SAR", "RU-TA", "RU-ULY"]
+  },
+  {
+    "id": "RU-SAR",
+    "name": "Саратовская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-PNZ", "RU-SAM", "RU-TAM", "RU-ULY", "RU-VGG", "RU-VOR"]
+  },
+  {
+    "id": "RU-TA",
+    "name": "Республика Татарстан",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-BA", "RU-CU", "RU-KIR", "RU-ME", "RU-ORE", "RU-SAM", "RU-UD", "RU-ULY"]
+  },
+  {
+    "id": "RU-UD",
+    "name": "Удмуртская Республика",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-BA", "RU-KIR", "RU-PER", "RU-TA"]
+  },
+  {
+    "id": "RU-ULY",
+    "name": "Ульяновская область",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-CU", "RU-MO", "RU-PNZ", "RU-SAM", "RU-SAR", "RU-TA"]
+  },
+  {
+    "id": "RU-CU",
+    "name": "Чувашская Республика",
+    "federal_district": "ПФО",
+    "neighbors": ["RU-ME", "RU-MO", "RU-NIZ", "RU-TA", "RU-ULY"]
+  },
+  {
+    "id": "RU-KGN",
+    "name": "Курганская область",
+    "federal_district": "УФО",
+    "neighbors": ["RU-CHE", "RU-SVE", "RU-TYU"]
+  },
+  {
+    "id": "RU-SVE",
+    "name": "Свердловская область",
+    "federal_district": "УФО",
+    "neighbors": ["RU-BA", "RU-CHE", "RU-KGN", "RU-KHM", "RU-KO", "RU-PER", "RU-TYU"]
+  },
+  {
+    "id": "RU-TYU",
+    "name": "Тюменская область",
+    "federal_district": "УФО",
+    "neighbors": ["RU-KGN", "RU-KHM", "RU-OMS", "RU-SVE", "RU-TOM"]
+  },
+  {
+    "id": "RU-KHM",
+    "name": "Ханты-Мансийский автономный округ — Югра",
+    "federal_district": "УФО",
+    "neighbors": ["RU-KO", "RU-KYA", "RU-SVE", "RU-TOM", "RU-TYU", "RU-YAN"]
+  },
+  {
+    "id": "RU-CHE",
+    "name": "Челябинская область",
+    "federal_district": "УФО",
+    "neighbors": ["RU-BA", "RU-KGN", "RU-ORE", "RU-SVE"]
+  },
+  {
+    "id": "RU-YAN",
+    "name": "Ямало-Ненецкий автономный округ",
+    "federal_district": "УФО",
+    "neighbors": ["RU-KHM", "RU-KO", "RU-KYA", "RU-NEN"]
+  },
+  {
+    "id": "RU-AL",
+    "name": "Республика Алтай",
+    "federal_district": "СФО",
+    "neighbors": ["RU-ALT", "RU-KEM", "RU-KK", "RU-TY"]
+  },
+  {
+    "id": "RU-ALT",
+    "name": "Алтайский край",
+    "federal_district": "СФО",
+    "neighbors": ["RU-AL", "RU-KEM", "RU-NVS"]
+  },
+  {
+    "id": "RU-IRK",
+    "name": "Иркутская область",
+    "federal_district": "СФО",
+    "neighbors": ["RU-BU", "RU-KYA", "RU-SA", "RU-TY", "RU-ZAB"]
+  },
+  {
+    "id": "RU-KEM",
+    "name": "Кемеровская область",
+    "federal_district": "СФО",
+    "neighbors": ["RU-AL", "RU-ALT", "RU-KK", "RU-KYA", "RU-NVS", "RU-TOM"]
+  },
+  {
+    "id": "RU-KYA",
+    "name": "Красноярский край",
+    "federal_district": "СФО",
+    "neighbors": ["RU-IRK", "RU-KEM", "RU-KHM", "RU-KK", "RU-SA", "RU-TOM", "RU-TY", "RU-YAN"]
+  },
+  {
+    "id": "RU-NVS",
+    "name": "Новосибирская область",
+    "federal_district": "СФО",
+    "neighbors": ["RU-ALT", "RU-KEM", "RU-OMS", "RU-TOM"]
+  },
+  {
+    "id": "RU-OMS",
+    "name": "Омская область",
+    "federal_district": "СФО",
+    "neighbors": ["RU-NVS", "RU-TOM", "RU-TYU"]
+  },
+  {
+    "id": "RU-TOM",
+    "name": "Томская область",
+    "federal_district": "СФО",
+    "neighbors": ["RU-KEM", "RU-KHM", "RU-KYA", "RU-NVS", "RU-OMS", "RU-TYU"]
+  },
+  {
+    "id": "RU-TY",
+    "name": "Республика Тыва",
+    "federal_district": "СФО",
+    "neighbors": ["RU-AL", "RU-BU", "RU-IRK", "RU-KK", "RU-KYA"]
+  },
+  {
+    "id": "RU-KK",
+    "name": "Республика Хакасия",
+    "federal_district": "СФО",
+    "neighbors": ["RU-AL", "RU-KEM", "RU-KYA", "RU-TY"]
+  },
+  {
+    "id": "RU-AMU",
+    "name": "Амурская область",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-KHA", "RU-SA", "RU-YEV", "RU-ZAB"]
+  },
+  {
+    "id": "RU-BU",
+    "name": "Республика Бурятия",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-IRK", "RU-TY", "RU-ZAB"]
+  },
+  {
+    "id": "RU-YEV",
+    "name": "Еврейская автономная область",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-AMU", "RU-KHA"]
+  },
+  {
+    "id": "RU-ZAB",
+    "name": "Забайкальский край",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-AMU", "RU-BU", "RU-IRK", "RU-SA"]
+  },
+  {
+    "id": "RU-KAM",
+    "name": "Камчатский край",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-CHU", "RU-MAG", "RU-SAK"]
+  },
+  {
+    "id": "RU-MAG",
+    "name": "Магаданская область",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-CHU", "RU-KAM", "RU-KHA", "RU-SA"]
+  },
+  {
+    "id": "RU-PRI",
+    "name": "Приморский край",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-KHA"]
+  },
+  {
+    "id": "RU-SA",
+    "name": "Республика Саха (Якутия)",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-AMU", "RU-CHU", "RU-IRK", "RU-KHA", "RU-KYA", "RU-MAG", "RU-ZAB"]
+  },
+  {
+    "id": "RU-SAK",
+    "name": "Сахалинская область",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-KAM", "RU-KHA"]
+  },
+  {
+    "id": "RU-KHA",
+    "name": "Хабаровский край",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-AMU", "RU-MAG", "RU-PRI", "RU-SA", "RU-SAK", "RU-YEV"]
+  },
+  {
+    "id": "RU-CHU",
+    "name": "Чукотский автономный округ",
+    "federal_district": "ДФО",
+    "neighbors": ["RU-KAM", "RU-MAG", "RU-SA"]
+  }
+]
