@@ -10,10 +10,14 @@ from app import create_app
 from app.extensions import db
 from app.models import VALID_QUESTION_CATEGORIES, Question, compute_text_hash
 from scripts.generate_questions import (
+    DEFAULT_TEMPERATURE,
+    GENERATION_CATEGORIES,
     build_system_prompt,
+    build_user_prompt,
     load_regions,
     parse_and_validate_questions,
     parse_args,
+    reset_questions,
 )
 from scripts.seed_demo import seed_demo
 
@@ -113,5 +117,54 @@ def test_generate_questions_cli_defaults():
     assert args.count == 150
     assert args.region is None
     assert args.resume is False
+    assert args.reset is False
     assert args.concurrency == 5
     assert args.batch_size == 15
+
+    args_reset = parse_args(["--region", "RU-SVE", "--count", "5", "--reset"])
+    assert args_reset.region == "RU-SVE"
+    assert args_reset.count == 5
+    assert args_reset.reset is True
+
+
+def test_generate_questions_student_prompt_and_reset(tmp_path):
+    regions = {r["id"]: r for r in load_regions()}
+    sys_prompt = build_system_prompt(regions["RU-SVE"])
+    user_prompt = build_user_prompt(regions["RU-SVE"], batch_size=5, focus_category="culture")
+
+    assert "18–22" in sys_prompt
+    assert "Уралвагонзавод" in sys_prompt
+    assert "Павел Бажов" in sys_prompt
+    assert "СТРОГО ЗАПРЕЩЕНО" in sys_prompt
+    assert "statistics" not in GENERATION_CATEGORIES
+    assert DEFAULT_TEMPERATURE == 0.55
+    assert "18–22" in user_prompt
+
+    db_path = tmp_path / "test_reset.db"
+    db_uri = f"sqlite:///{db_path.as_posix()}"
+    app = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": db_uri})
+    with app.app_context():
+        for rid in ("RU-SVE", "RU-MOS"):
+            txt = f"Тестовый вопрос по региону {rid}?"
+            db.session.add(
+                Question(
+                    region_id=rid,
+                    category="history",
+                    text=txt,
+                    options_json=["А", "Б", "В", "Г"],
+                    correct_index=0,
+                    text_hash=compute_text_hash(txt),
+                )
+            )
+        db.session.commit()
+
+        # Точечная очистка только RU-SVE
+        deleted_sve = reset_questions("RU-SVE")
+        assert deleted_sve == 1
+        assert db.session.query(Question).filter_by(region_id="RU-SVE").count() == 0
+        assert db.session.query(Question).filter_by(region_id="RU-MOS").count() == 1
+
+        # Полная очистка
+        deleted_all = reset_questions(None)
+        assert deleted_all == 1
+        assert db.session.query(Question).count() == 0

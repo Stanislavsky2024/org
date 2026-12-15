@@ -36,7 +36,8 @@ from app.models import (  # noqa: E402
 )
 
 REGIONS_JSON_PATH = BACKEND_DIR / "app" / "data" / "regions.json"
-CATEGORIES_LIST = sorted(VALID_QUESTION_CATEGORIES)
+GENERATION_CATEGORIES = ("history", "culture", "economy", "geography")
+DEFAULT_TEMPERATURE = 0.55
 
 # Особые правила для объединённых городов федерального значения
 MERGED_CITY_NOTES: dict[str, str] = {
@@ -67,7 +68,7 @@ def load_regions(regions_path: Path = REGIONS_JSON_PATH) -> list[dict[str, Any]]
 
 
 def build_system_prompt(region: dict[str, Any]) -> str:
-    """Формирует системный промпт для генерации вопросов по субъекту РФ."""
+    """Формирует системный промпт для генерации вопросов под кругозор студента."""
     region_id = region["id"]
     region_name = region["name"]
     district = region.get("federal_district", "")
@@ -80,19 +81,38 @@ def build_system_prompt(region: dict[str, Any]) -> str:
         f"Твоя задача — составлять точные, проверяемые и интересные вопросы на русском языке про субъект РФ: "
         f"{region_name} ({region_id}, округ: {district}).\n"
         f"{merged_block}\n"
-        "Требования к каждому вопросу:\n"
-        f"1. Категория (category) строго одна из: {', '.join(CATEGORIES_LIST)}.\n"
-        "   - culture: культура, архитектура, музеи, театры, литература, традиции, ремёсла.\n"
-        "   - history: исторические события, основание городов, выдающиеся личности, памятные даты.\n"
-        "   - economy: промышленность, сельское хозяйство, транспорт, ключевые предприятия, ресурсы.\n"
-        "   - statistics: демография, площадь, население, количество районов/городов, значимые показатели.\n"
-        "   - geography: реки, озёра, горы, климат, заповедники, границы, природные объекты.\n"
-        "2. Строго 4 варианта ответа (options) в виде массива из 4 непустых различных строк.\n"
-        "3. Строго 1 верный вариант ответа — индекс correct_index (целое число от 0 до 3).\n"
-        "4. Текст вопроса (text) не должен содержать подсказки или самого ответа.\n"
-        "5. Все вопросы должны быть уникальными и без фактических ошибок.\n\n"
+        "ЦЕЛЕВОЙ УРОВЕНЬ (ЭРУДИЦИЯ СТУДЕНТА 18–22 ЛЕТ):\n"
+        "- Вопросы рассчитаны на быструю викторину (30 секунд на ответ) и кругозор образованного российского студента вуза "
+        "(школьная программа + общий культурный, исторический, географический и экономический кругозор).\n"
+        "- Вопрос должен быть интересным и заставлять на секунду задуматься, но решаться за счёт общих знаний, логики или ассоциаций — без узкой специализации.\n"
+        "- Формулировка: чёткая, живая, 1–2 предложения (до 140–150 символов), без канцелярита.\n\n"
+        "ПРИОРИТЕТНЫЕ ТЕМЫ ПО КАТЕГОРИЯМ:\n"
+        f"Поле category строго одно из: {', '.join(GENERATION_CATEGORIES)}.\n"
+        "- history: ключевые события истории России, связанные с регионом (сражения, торговые пути, освоение территорий, известные исторические личности).\n"
+        "- culture: знаменитые писатели, поэты, художники, учёные, места действия известных произведений, архитектурные памятники и узнаваемые промыслы.\n"
+        "- economy: известные на всю страну бренды, крупные заводы, главные отрасли и природные ресурсы субъекта (в качественном виде, без точных цифр).\n"
+        "- geography: крупные реки, моря, горные системы, известные заповедники, уникальные природные объекты; административные центры — "
+        "ТОЛЬКО для субъектов, где название столицы не совпадает с названием региона и требует кругозора "
+        "(например, Салехард, Нарьян-Мар, Ханты-Мансийск, Сыктывкар, Майкоп, Магас).\n\n"
+        "СТРОГО ЗАПРЕЩЕНО:\n"
+        "- Точная статистика (численность населения, площадь в км², проценты, количество районов или муниципалитетов).\n"
+        "- Точные годы второстепенных событий, даты основания заводов и годы жизни локальных деятелей.\n"
+        "- Примитивные вопросы уровня «Какой город является столицей Московской / Воронежской / Свердловской области?».\n"
+        "- Однотипные варианты ответа с разницей в одну цифру или букву (все 4 варианта должны быть содержательными и правдоподобными).\n\n"
+        "КАЛИБРОВКА СЛОЖНОСТИ (ПЛОХО / ХОРОШО):\n"
+        "- Слишком примитивно (ЗАПРЕЩЕНО): «Какой город является административным центром Свердловской области?»\n"
+        "- Слишком сложно (ЗАПРЕЩЕНО): «Сколько муниципальных образований входит в состав Свердловской области?» / "
+        "«В каком году был основан Нижнетагильский металлургический завод?»\n"
+        "- Эталон — кругозор студента (ДЕЛАТЬ ТАК): "
+        "«Какой уральский писатель прославил Свердловскую область сказами о Хозяйке Медной горы и Даниле-мастере?» (ответ: Павел Бажов) / "
+        "«Какой крупный завод в Нижнем Тагиле известен на всю страну выпуском железнодорожных вагонов и бронетехники?» (ответ: Уралвагонзавод).\n\n"
+        "ТЕХНИЧЕСКИЕ ТРЕБОВАНИЯ:\n"
+        "1. Строго 4 содержательных и правдоподобных варианта ответа (options) в виде массива из 4 непустых различных строк.\n"
+        "2. Строго 1 верный вариант ответа — индекс correct_index (целое число от 0 до 3).\n"
+        "3. Текст вопроса (text) не должен содержать подсказки или самого ответа.\n"
+        "4. Все вопросы должны быть уникальными и без фактических ошибок.\n\n"
         "Формат ответа — строго JSON-объект вида:\n"
-        '{"questions": [{"category": "geography", "text": "...", "options": ["...", "...", "...", "..."], "correct_index": 0}]}'
+        '{"questions": [{"category": "culture", "text": "...", "options": ["...", "...", "...", "..."], "correct_index": 0}]}'
     )
 
 
@@ -107,9 +127,9 @@ def build_user_prompt(
     region_id = region["id"]
 
     category_instruction = (
-        f"Сделай акцент на категории '{focus_category}', но допускаются и другие категории из списка."
+        f"Сделай акцент на категории '{focus_category}', но допускаются и другие из 4 разрешённых категорий ({', '.join(GENERATION_CATEGORIES)})."
         if focus_category
-        else f"Распредели вопросы максимально равномерно по всем 5 категориям: {', '.join(CATEGORIES_LIST)}."
+        else f"Распредели вопросы максимально равномерно по 4 категориям: {', '.join(GENERATION_CATEGORIES)}."
     )
 
     avoid_block = ""
@@ -119,8 +139,10 @@ def build_user_prompt(
         avoid_block = f"\nНе повторяй и не перефразируй уже имеющиеся вопросы:\n{joined}\n"
 
     return (
-        f"Сгенерируй ровно {batch_size} уникальных вопросов о регионе {region_name} ({region_id}).\n"
+        f"Сгенерируй ровно {batch_size} уникальных вопросов о регионе {region_name} ({region_id}) "
+        "уровня кругозора современного российского студента (18–22 года) для быстрой викторины (30 секунд на вопрос).\n"
         f"{category_instruction}\n"
+        "Помни: 1–2 живых предложения до 150 символов, без сухой статистики, редких дат и очевидных столиц.\n"
         f"{avoid_block}"
         "Верни только валидный JSON-объект с ключом \"questions\"."
     )
@@ -211,7 +233,7 @@ async def generate_for_region(
     while len(collected) < needed_count and attempt < max_attempts:
         remaining = needed_count - len(collected)
         current_batch = min(batch_size, remaining)
-        focus_category = CATEGORIES_LIST[attempt % len(CATEGORIES_LIST)]
+        focus_category = GENERATION_CATEGORIES[attempt % len(GENERATION_CATEGORIES)]
         user_prompt = build_user_prompt(
             region=region,
             batch_size=current_batch,
@@ -229,7 +251,7 @@ async def generate_for_region(
                         {"role": "user", "content": user_prompt},
                     ],
                     response_format={"type": "json_object"},
-                    temperature=0.8,
+                    temperature=DEFAULT_TEMPERATURE,
                 )
             content = response.choices[0].message.content or ""
             batch_items = parse_and_validate_questions(content, region_id, seen_hashes)
@@ -243,6 +265,16 @@ async def generate_for_region(
             await asyncio.sleep(min(2.0 * attempt, 10.0))
 
     return region, collected
+
+
+def reset_questions(region_id: str | None = None) -> int:
+    """Удаляет вопросы из БД: только для region_id или всю таблицу questions."""
+    query = db.session.query(Question)
+    if region_id:
+        query = query.filter(Question.region_id == region_id)
+    deleted = query.delete(synchronize_session=False)
+    db.session.commit()
+    return int(deleted)
 
 
 def save_region_questions(region_id: str, items: list[dict[str, Any]]) -> int:
@@ -304,6 +336,14 @@ async def run_generation(args: argparse.Namespace) -> int:
 
     tasks = []
     with app.app_context():
+        if args.reset:
+            target_rid = regions[0]["id"] if args.region else None
+            deleted = reset_questions(target_rid)
+            if target_rid:
+                logger.info("Очищены старые вопросы для %s (удалено: %d).", target_rid, deleted)
+            else:
+                logger.info("Очищена вся таблица questions (удалено: %d).", deleted)
+
         for region in regions:
             rid = region["id"]
             existing_rows = (
@@ -384,6 +424,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--resume",
         action="store_true",
         help="Пропускать субъекты с >= --count вопросов и догенерировать только недостающее.",
+    )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Очистить таблицу questions перед генерацией (либо только вопросы --region, если он указан).",
     )
     parser.add_argument(
         "--concurrency",
