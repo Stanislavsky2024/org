@@ -259,6 +259,15 @@ def test_socketio_cors_allows_same_origin_behind_proxy_and_blocks_foreign(app):
     assert validator("http://localhost:5173", proxy_env) is True
     assert validator("https://evil.example", proxy_env) is False
 
+    # Даже если X-Forwarded-Proto не доехал на WebSocket-апгрейде или Host содержит :443
+    ws_no_proto_env = {
+        "wsgi.url_scheme": "http",
+        "HTTP_HOST": "raceforregions.ru:443",
+        "HTTP_ORIGIN": "https://raceforregions.ru",
+    }
+    assert validator("https://raceforregions.ru", ws_no_proto_env) is True
+    assert validator("https://evil.example", ws_no_proto_env) is False
+
     # 3. Проверка реального Engine.IO handshake через WSGI с заголовками reverse-proxy
     eio_server = socketio.server.eio
     assert eio_server._cors_allowed_origins(proxy_env) == ["https://raceforregions.ru"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 from flask import Flask, jsonify
 from flask_cors import CORS
 
@@ -29,6 +31,14 @@ def _build_socketio_cors_allowed_origins(configured: str | list[str] | None):
             return "*"
         allowed_set = set(normalized)
 
+    def _extract_hostname(host_header: str) -> str:
+        raw_host = (host_header or "").split(",")[0].strip().lower()
+        if not raw_host:
+            return ""
+        # Разбираем через urlparse, чтобы корректно отбросить порт (:80, :443, :8080) и обработать IPv6
+        parsed_host = urlparse(f"http://{raw_host}")
+        return (parsed_host.hostname or "").lower()
+
     def _is_origin_allowed(origin: str | None, environ: dict | None = None) -> bool:
         if not origin:
             return True
@@ -36,14 +46,15 @@ def _build_socketio_cors_allowed_origins(configured: str | list[str] | None):
         if norm_origin in allowed_set:
             return True
         if isinstance(environ, dict):
-            host = (environ.get("HTTP_HOST") or "").split(",")[0].strip()
-            scheme = (environ.get("wsgi.url_scheme") or "http").strip()
-            if host and norm_origin == f"{scheme}://{host}":
-                return True
-            fwd_proto = (environ.get("HTTP_X_FORWARDED_PROTO") or scheme).split(",")[0].strip()
-            fwd_host = (environ.get("HTTP_X_FORWARDED_HOST") or host).split(",")[0].strip()
-            if fwd_host and norm_origin == f"{fwd_proto}://{fwd_host}":
-                return True
+            origin_host = (urlparse(norm_origin).hostname or "").lower()
+            if origin_host:
+                req_hosts = {
+                    _extract_hostname(environ.get("HTTP_HOST", "")),
+                    _extract_hostname(environ.get("HTTP_X_FORWARDED_HOST", "")),
+                }
+                req_hosts.discard("")
+                if origin_host in req_hosts:
+                    return True
         return False
 
     return _is_origin_allowed
