@@ -65,6 +65,7 @@ class Config:
     ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "admin123")
     ADMIN_TOKEN_MAX_AGE: int = int(os.getenv("ADMIN_TOKEN_MAX_AGE", "43200"))
     WRONG_ANSWER_COOLDOWN_SECONDS: int = int(os.getenv("WRONG_ANSWER_COOLDOWN_SECONDS", "20"))
+    KALININGRAD_COOLDOWN_SECONDS: int = int(os.getenv("KALININGRAD_COOLDOWN_SECONDS", "10"))
 
     SQLALCHEMY_DATABASE_URI: str = _normalize_database_url(os.getenv("DATABASE_URL"))
     SQLALCHEMY_TRACK_MODIFICATIONS: bool = False

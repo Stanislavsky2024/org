@@ -96,7 +96,7 @@ class RegionGraph:
         }
 
     def blocked_start_regions(
-        self, locked_region_ids: Iterable[str], min_distance: int = 3
+        self, locked_region_ids: Iterable[str], min_distance: int = 2
     ) -> set[str]:
         """Регионы, недоступные для стартового выбора: Калининград + все на расстоянии < min_distance."""
         blocked: set[str] = {KALININGRAD_ID}
@@ -106,14 +106,14 @@ class RegionGraph:
         return blocked
 
     def valid_start_regions(
-        self, locked_region_ids: Iterable[str], min_distance: int = 3
+        self, locked_region_ids: Iterable[str], min_distance: int = 2
     ) -> list[str]:
         """Список ID субъектов, доступных для стартового выбора (BFS >= min_distance и не Калининград)."""
         blocked = self.blocked_start_regions(locked_region_ids, min_distance=min_distance)
         return [r.id for r in self._regions_list if r.id not in blocked]
 
     def is_valid_start_region(
-        self, region_id: str, locked_region_ids: Iterable[str], min_distance: int = 3
+        self, region_id: str, locked_region_ids: Iterable[str], min_distance: int = 2
     ) -> bool:
         if region_id not in self._by_id or region_id == KALININGRAD_ID:
             return False

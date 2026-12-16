@@ -67,15 +67,16 @@ def test_bfs_starting_distance_and_blocking():
     assert graph.distance("RU-MOS", "RU-NGR") == 2
     assert graph.distance("RU-MOS", "RU-LEN") == 3
 
-    blocked = graph.blocked_start_regions(["RU-MOS"], min_distance=3)
+    blocked = graph.blocked_start_regions(["RU-MOS"], min_distance=2)
     assert KALININGRAD_ID in blocked
     assert "RU-MOS" in blocked
     assert "RU-TVE" in blocked
-    assert "RU-NGR" in blocked
+    assert "RU-NGR" not in blocked
     assert "RU-LEN" not in blocked
 
     assert not graph.is_valid_start_region(KALININGRAD_ID, [])
-    assert not graph.is_valid_start_region("RU-NGR", ["RU-MOS"])
+    assert not graph.is_valid_start_region("RU-TVE", ["RU-MOS"])
+    assert graph.is_valid_start_region("RU-NGR", ["RU-MOS"])
     assert graph.is_valid_start_region("RU-LEN", ["RU-MOS"])
 
 

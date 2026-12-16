@@ -5,7 +5,7 @@ import { computeServerOffsetMs, getRemainingSeconds } from "../lib/format.js";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
 const BLITZ_DURATION_SECONDS = 60;
-const FALLBACK_COOLDOWN_SECONDS = 20;
+const FALLBACK_COOLDOWN_SECONDS = 10;
 
 function preventCopyEvent(e) {
   e.preventDefault();

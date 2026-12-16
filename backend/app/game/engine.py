@@ -45,7 +45,7 @@ from app.models import (
 
 MAX_TEAMS_PER_REGION = 2
 MAX_PLAYERS_PER_TEAM_IN_REGION = 2
-MIN_START_BFS_DISTANCE = 3
+MIN_START_BFS_DISTANCE = 2
 RECENT_EVENTS_LIMIT = 50
 
 
@@ -83,6 +83,10 @@ class GameEngine:
     @property
     def wrong_answer_cooldown_seconds(self) -> int:
         return int(self.app.config.get("WRONG_ANSWER_COOLDOWN_SECONDS", 20))
+
+    @property
+    def kaliningrad_cooldown_seconds(self) -> int:
+        return int(self.app.config.get("KALININGRAD_COOLDOWN_SECONDS", 10))
 
     @property
     def kaliningrad_duration_seconds(self) -> int:
@@ -950,7 +954,7 @@ class GameEngine:
             ):
                 raise GameError(
                     "DISTANCE_TOO_CLOSE",
-                    "Субъект расположен слишком близко к уже занятому стартовому региону (требуется BFS >= 3)",
+                    "Субъект расположен слишком близко к уже занятому стартовому региону (требуется BFS >= 2)",
                     409,
                 )
 
@@ -1021,7 +1025,7 @@ class GameEngine:
 
         runtime.selection_votes.pop(team.id, None)
 
-        # Сброс чужих голосов в радиусе BFS <= 2 (т.е. < MIN_START_BFS_DISTANCE)
+        # Сброс чужих голосов в радиусе BFS <= 1 (т.е. < MIN_START_BFS_DISTANCE)
         newly_blocked = self.graph.regions_within_distance(
             region_id, MIN_START_BFS_DISTANCE - 1
         )
@@ -2167,10 +2171,10 @@ class GameEngine:
                 team.kaliningrad_score += 1
                 team.kaliningrad_last_score_at = now
                 score_payload = {"team_id": team.id, "score": team.kaliningrad_score}
-            elif self.wrong_answer_cooldown_seconds > 0:
+            elif self.kaliningrad_cooldown_seconds > 0:
                 cooldown_until = runtime.set_cooldown(
                     player.id,
-                    now + timedelta(seconds=self.wrong_answer_cooldown_seconds),
+                    now + timedelta(seconds=self.kaliningrad_cooldown_seconds),
                 )
 
             next_att = self._issue_kaliningrad_attempt_unlocked(
@@ -2229,10 +2233,10 @@ class GameEngine:
         now = self.now()
         player.total_answers += 1
         cooldown_until: datetime | None = None
-        if self.wrong_answer_cooldown_seconds > 0:
+        if self.kaliningrad_cooldown_seconds > 0:
             cooldown_until = runtime.set_cooldown(
                 player.id,
-                now + timedelta(seconds=self.wrong_answer_cooldown_seconds),
+                now + timedelta(seconds=self.kaliningrad_cooldown_seconds),
             )
         next_q_payload: dict | None = None
         if runtime.is_player_online(attempt.player_id):

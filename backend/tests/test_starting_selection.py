@@ -88,16 +88,21 @@ def test_unanimous_lock_bfs_distance_and_clearing_nearby_votes(engine, fake_cloc
         engine.vote_starting_region(code, players[t1][0], "RU-KAM")
     assert exc.value.code == "TEAM_ALREADY_LOCKED"
 
-    # Проверка BFS < 3: расстояние RU-MOS -> RU-TVE == 1, RU-MOS -> RU-NGR == 2 -> DISTANCE_TOO_CLOSE
+    # Проверка BFS < 2 (минимум 1 промежуточный регион):
+    # RU-MOS -> RU-MOS == 0, RU-MOS -> RU-TVE == 1 -> DISTANCE_TOO_CLOSE
     assert engine.graph.distance("RU-MOS", "RU-TVE") == 1
     assert engine.graph.distance("RU-MOS", "RU-NGR") == 2
-    for too_close in ("RU-MOS", "RU-TVE", "RU-NGR"):
+    for too_close in ("RU-MOS", "RU-TVE"):
         with pytest.raises(GameError) as exc:
             engine.vote_starting_region(code, players[t2][0], too_close)
         assert exc.value.code == "DISTANCE_TOO_CLOSE"
 
-    # На расстоянии >= 3 (например, RU-SVE) голосовать можно
-    assert engine.graph.distance("RU-MOS", "RU-SVE") >= 3
+    # На расстоянии >= 2 (например, RU-NGR, между RU-MOS и RU-NGR есть 1 регион RU-TVE) голосовать можно
+    res_t2_ok = engine.vote_starting_region(code, players[t2][0], "RU-NGR")
+    assert res_t2_ok["locked_event"] is None
+
+    # На расстоянии >= 2 (например, RU-SVE) голосовать можно
+    assert engine.graph.distance("RU-MOS", "RU-SVE") >= 2
     res_t3 = engine.vote_starting_region(code, players[t3][0], "RU-SVE")
     # У команды 3 всего 1 игрок -> 100% голосов -> сразу зафиксировано!
     assert res_t3["locked_event"]["team_id"] == t3
@@ -130,13 +135,13 @@ def test_start_game_auto_selects_for_unlocked_teams(engine, fake_clock):
     assert teams_map[t1]["start_region_id"] == "RU-KDA"
     assert teams_map[t1]["start_region_locked"] is True
 
-    # Команда 2 должна получить случайный валидный регион на BFS >= 3 от RU-KDA и RU-KAM и не RU-KGD
+    # Команда 2 должна получить случайный валидный регион на BFS >= 2 от RU-KDA и RU-KAM и не RU-KGD
     t2_start = teams_map[t2]["start_region_id"]
     assert t2_start is not None
     assert t2_start != KALININGRAD_ID
     assert teams_map[t2]["start_region_locked"] is True
-    assert engine.graph.distance(t2_start, "RU-KDA") >= 3
-    assert engine.graph.distance(t2_start, "RU-KAM") >= 3
+    assert engine.graph.distance(t2_start, "RU-KDA") >= 2
+    assert engine.graph.distance(t2_start, "RU-KAM") >= 2
 
     # Команда 3 осталась на RU-KAM
     assert teams_map[t3]["start_region_id"] == "RU-KAM"

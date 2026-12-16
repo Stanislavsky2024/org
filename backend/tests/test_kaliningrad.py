@@ -265,14 +265,14 @@ def test_kaliningrad_wrong_answer_and_timeout_cooldown_persists_on_reenter(
     assert q1["cooldown_seconds"] == 0
     assert q1["cooldown_until"] is None
 
-    # Неверный ответ в блице -> 20-секундный кулдаун
+    # Неверный ответ в блице -> 10-секундный кулдаун
     t_wrong = fake_clock()
-    expected_cd = format_iso_utc(t_wrong + timedelta(seconds=20))
+    expected_cd = format_iso_utc(t_wrong + timedelta(seconds=10))
     wrong_idx = (_correct_idx(q1["question"]["id"]) + 1) % 4
     res, score_payload = engine.answer_kaliningrad(code, p1, q1["attempt_id"], wrong_idx)
     assert res["is_correct"] is False
     assert score_payload is None
-    assert res["cooldown_seconds"] == 20
+    assert res["cooldown_seconds"] == 10
     assert res["cooldown_until"] == expected_cd
     q2 = res["next_question"]
     assert q2 is not None
@@ -287,10 +287,10 @@ def test_kaliningrad_wrong_answer_and_timeout_cooldown_persists_on_reenter(
     # Повторный enter_kaliningrad НЕ сбрасывает кулдаун!
     q_reenter, _ = engine.enter_kaliningrad(code, p1)
     assert q_reenter["cooldown_until"] == expected_cd
-    assert q_reenter["cooldown_seconds"] == 16
+    assert q_reenter["cooldown_seconds"] == 6
 
-    # Через оставшиеся 16 секунд (t + 20s) ответ принимается и приносит +1 очко
-    fake_clock.advance(16)
+    # Через оставшиеся 6 секунд (t + 10s) ответ принимается и приносит +1 очко
+    fake_clock.advance(6)
     res_ok, score_ok = engine.answer_kaliningrad(
         code, p1, q_reenter["attempt_id"], _correct_idx(q_reenter["question"]["id"])
     )
