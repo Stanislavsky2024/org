@@ -49,6 +49,17 @@ def resolve_async_mode(configured: str | None = None) -> str:
     return "threading"
 
 
+def parse_cors_origins(raw: str | None) -> str | list[str]:
+    """Парсит CORS_ORIGINS из строки: поддерживает '*' и убирает хвостовые '/'."""
+    value = (raw if raw is not None else "http://localhost:5173,http://127.0.0.1:5173").strip()
+    if not value:
+        return []
+    origins = [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
+    if "*" in origins:
+        return "*"
+    return origins
+
+
 class Config:
     SECRET_KEY: str = os.getenv("SECRET_KEY", "dev-secret-change-in-production")
     ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "admin123")
@@ -58,11 +69,7 @@ class Config:
     SQLALCHEMY_DATABASE_URI: str = _normalize_database_url(os.getenv("DATABASE_URL"))
     SQLALCHEMY_TRACK_MODIFICATIONS: bool = False
 
-    CORS_ORIGINS: list[str] = [
-        origin.strip()
-        for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
-        if origin.strip()
-    ]
+    CORS_ORIGINS: str | list[str] = parse_cors_origins(os.getenv("CORS_ORIGINS"))
     REDIS_URL: str | None = os.getenv("REDIS_URL") or None
     SOCKETIO_ASYNC_MODE: str = resolve_async_mode(os.getenv("SOCKETIO_ASYNC_MODE", "auto"))
 

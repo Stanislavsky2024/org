@@ -235,3 +235,38 @@ def test_socket_disconnect_releases_region_slot_and_broadcasts_update(
     c3.disconnect()
     c_proj.disconnect()
 
+
+def test_socketio_cors_allows_same_origin_behind_proxy_and_blocks_foreign(app):
+    from app import _build_socketio_cors_allowed_origins
+    from app.config import parse_cors_origins
+
+    # 1. Парсинг CORS_ORIGINS: wildcard и удаление хвостового '/'
+    assert parse_cors_origins("*") == "*"
+    assert parse_cors_origins("https://raceforregions.ru/, http://localhost:5173/") == [
+        "https://raceforregions.ru",
+        "http://localhost:5173",
+    ]
+
+    # 2. Same-origin за Traefik/Nginx (X-Forwarded-Proto: https) разрешён даже при дефолтном CORS_ORIGINS
+    validator = _build_socketio_cors_allowed_origins(["http://localhost:5173"])
+    proxy_env = {
+        "wsgi.url_scheme": "http",
+        "HTTP_HOST": "raceforregions.ru",
+        "HTTP_X_FORWARDED_PROTO": "https",
+        "HTTP_ORIGIN": "https://raceforregions.ru",
+    }
+    assert validator("https://raceforregions.ru", proxy_env) is True
+    assert validator("http://localhost:5173", proxy_env) is True
+    assert validator("https://evil.example", proxy_env) is False
+
+    # 3. Проверка реального Engine.IO handshake через WSGI с заголовками reverse-proxy
+    eio_server = socketio.server.eio
+    assert eio_server._cors_allowed_origins(proxy_env) == ["https://raceforregions.ru"]
+
+    evil_env = {**proxy_env, "HTTP_ORIGIN": "https://evil.example"}
+    assert eio_server._cors_allowed_origins(evil_env) == []
+
+    # 4. Wildcard '*' разрешает любой origin
+    assert _build_socketio_cors_allowed_origins("*") == "*"
+    assert _build_socketio_cors_allowed_origins(["*"]) == "*"
+
