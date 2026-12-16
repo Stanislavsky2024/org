@@ -99,12 +99,13 @@ def test_limits_2_players_per_team_and_2_teams_per_region_and_leave_preserves_sc
     assert res["scale_cells"] == [t1, None, None]
     assert res["next_question"] is not None
 
-    # Оба игрока команды 1 выходят -> дуэль завершается, промежуточная шкала сохраняется!
+    # Оба игрока команды 1 выходят -> дуэль завершается, промежуточная шкала сохраняется (но накладывается кулдаун 20с)!
     engine.leave_region(code, players[t1][0], "RU-VLA")
     leave_payload = engine.leave_region(code, players[t1][1], "RU-VLA")
     assert leave_payload["region"]["scale_value"] == 1
     assert leave_payload["region"]["scale_team_id"] == t1
     assert leave_payload["region"]["duel"]["is_active"] is False
+    fake_clock.advance(20)
 
     # Теперь проверяем лимит 2 команды на занятом регионе (слот №1 закреплён за владельцем!)
     # Подтянем T2 (RU-KIR -> RU-NIZ -> граничит с RU-VLA) и T3 через захват RU-NIZ
@@ -508,4 +509,110 @@ def test_full_enemy_region_capture_scale_progression_and_elimination_l3(
     assert exc.value.code == "FORBIDDEN"
 
     c_z.disconnect()
+
+
+def test_questions_non_repeating_only_within_own_team(engine, fake_clock, seed_questions):
+    """Вопросы не повторяются внутри своей команды, но другая команда получает независимый пул."""
+    from app.models import Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2)
+    )
+    t1, t2 = team_ids
+    p1 = players[t1][0]
+    p2 = players[t2][0]
+
+    # Сделаем RU-YAR общим соседом для T1 (RU-MOS) и T2 (дадим T2 соседний RU-KOS)
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_kos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-KOS").one()
+    rr_kos.owner_team_id = t2
+    rr_kos.scale_team_id = t2
+    rr_kos.scale_value = 3
+    db.session.commit()
+
+    # T1 забирает все 6 уникальных вопросов RU-YAR (ошибаясь, чтобы не захватить)
+    q1, _ = engine.enter_region(code, p1, "RU-YAR")
+    t1_seen: list[int] = []
+    for _ in range(6):
+        qid = q1["question"]["id"]
+        t1_seen.append(qid)
+        wrong_idx = (_correct_idx(qid) + 1) % 4
+        r, _ = engine.answer_question(code, p1, q1["attempt_id"], wrong_idx)
+        fake_clock.advance(20)
+        q1 = r["next_question"]
+    assert len(set(t1_seen)) == 6
+    engine.leave_region(code, p1, "RU-YAR")
+
+    # T2 входит в тот же RU-YAR и тоже получает все 6 уникальных вопросов (те же ID доступны для T2!)
+    q2, _ = engine.enter_region(code, p2, "RU-YAR")
+    t2_seen: list[int] = []
+    for _ in range(6):
+        qid = q2["question"]["id"]
+        t2_seen.append(qid)
+        wrong_idx = (_correct_idx(qid) + 1) % 4
+        r, _ = engine.answer_question(code, p2, q2["attempt_id"], wrong_idx)
+        fake_clock.advance(20)
+        q2 = r["next_question"]
+    assert len(set(t2_seen)) == 6
+    assert set(t2_seen) == set(t1_seen)
+
+
+def test_leave_region_applies_cooldown_without_changing_scale_progress(
+    app, engine, fake_clock, seed_questions
+):
+    """Добровольный выход из вопроса накладывает 20-секундный кулдаун, не изменяя шкалу контроля."""
+    from datetime import timedelta
+
+    from app.extensions import socketio
+    from app.game.runtime import format_iso_utc
+    from app.models import Player
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2)
+    )
+    t1 = team_ids[0]
+    p1 = players[t1][0]
+    tok1 = db.session.get(Player, p1).session_token
+
+    c1 = socketio.test_client(app)
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": tok1})
+    c1.get_received()
+
+    # Входим в RU-TVE и даём 1 верный ответ -> шкала [t1, None, None], открыт новый вопрос
+    q1, _ = engine.enter_region(code, p1, "RU-TVE")
+    res1, _ = engine.answer_question(code, p1, q1["attempt_id"], _correct_idx(q1["question"]["id"]))
+    assert res1["scale_cells"] == [t1, None, None]
+    c1.get_received()
+
+    # Выходим из открытого вопроса -> прогресс шкалы НЕ меняется, но накладывается 20с кулдаун!
+    t_leave = fake_clock()
+    expected_cd = format_iso_utc(t_leave + timedelta(seconds=20))
+    c1.emit("region:leave", {"region_id": "RU-TVE"})
+    evs = c1.get_received()
+
+    left_ev = next(e for e in evs if e["name"] == "region:left")["args"][0]
+    assert left_ev["region_id"] == "RU-TVE"
+    assert left_ev["cooldown_seconds"] == 20
+    assert left_ev["cooldown_until"] == expected_cd
+
+    upd_ev = next(e for e in evs if e["name"] == "region:updated")["args"][0]
+    assert upd_ev["region"]["scale_cells"] == [t1, None, None]
+    assert upd_ev["region"]["scale_value"] == 1
+
+    # Повторный вход через 5с всё ещё под кулдауном (осталось 15с), ответ блокируется
+    fake_clock.advance(5)
+    q_again, _ = engine.enter_region(code, p1, "RU-TVE")
+    assert q_again["cooldown_until"] == expected_cd
+    assert q_again["cooldown_seconds"] == 15
+    with pytest.raises(GameError) as exc:
+        engine.answer_question(code, p1, q_again["attempt_id"], _correct_idx(q_again["question"]["id"]))
+    assert exc.value.code == "ANSWER_COOLDOWN"
+
+    # Через оставшиеся 15с (итого 20с) ответ принимается, шкала растёт с 1 до 2!
+    fake_clock.advance(15)
+    res2, _ = engine.answer_question(code, p1, q_again["attempt_id"], _correct_idx(q_again["question"]["id"]))
+    assert res2["is_correct"] is True
+    assert res2["scale_cells"] == [t1, t1, None]
+
+    c1.disconnect()
 

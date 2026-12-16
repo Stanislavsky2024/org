@@ -1379,8 +1379,17 @@ class GameEngine:
                     409,
                 )
 
-            # Если игрок был в другом регионе — освобождаем старый слот без штрафа
+            # Если игрок был в другом регионе — освобождаем старый слот без изменения шкалы,
+            # но при добровольном побеге от активного вопроса накладываем штрафной кулдаун
             if existing is not None and existing.mode == "region" and existing.region_id != rid:
+                if (
+                    runtime.get_active_cooldown(player.id, now) is None
+                    and self.wrong_answer_cooldown_seconds > 0
+                ):
+                    runtime.set_cooldown(
+                        player.id,
+                        now + timedelta(seconds=self.wrong_answer_cooldown_seconds),
+                    )
                 old_region_update = self._release_player_region_slot_unlocked(
                     room, runtime, player.id, existing.region_id
                 )
@@ -1411,23 +1420,56 @@ class GameEngine:
         room_code: str,
         player_id: int,
         region_id: str | None = None,
+        *,
+        preferred_sid: str | None = None,
     ) -> dict | None:
         code = (room_code or "").strip().upper()
         runtime = self.registry.get_room(code)
+        left_payload: dict | None = None
         with runtime.lock:
             room = self._get_room_or_raise(code)
             target_rid = region_id.strip() if isinstance(region_id, str) and region_id.strip() else None
+            att = runtime.active_attempts.get(player_id)
             if target_rid is None:
-                att = runtime.active_attempts.get(player_id)
                 if att is not None and att.mode == "region":
                     target_rid = att.region_id
             if target_rid is None:
                 return None
 
+            now = self.now()
+            # Штраф за добровольный выход из активного вопроса: 20-секундный кулдаун,
+            # при этом прогресс шкалы контроля НЕ меняется
+            had_active_attempt = (
+                att is not None
+                and att.mode == "region"
+                and att.region_id == target_rid
+                and room.status == "playing"
+                and room.kaliningrad_status != "active"
+            )
+            cd_until = runtime.get_active_cooldown(player_id, now)
+            if had_active_attempt and cd_until is None and self.wrong_answer_cooldown_seconds > 0:
+                cd_until = runtime.set_cooldown(
+                    player_id,
+                    now + timedelta(seconds=self.wrong_answer_cooldown_seconds),
+                )
+
             payload = self._release_player_region_slot_unlocked(
                 room, runtime, player_id, target_rid
             )
 
+            if payload is not None:
+                cd_secs, cd_iso = self._cooldown_fields(cd_until, now)
+                left_payload = {
+                    "region_id": target_rid,
+                    "cooldown_seconds": cd_secs,
+                    "cooldown_until": cd_iso,
+                    "server_time": format_iso_utc(now),
+                }
+
+        if left_payload is not None:
+            self._emit_to_player(
+                runtime, player_id, "region:left", left_payload, preferred_sid=preferred_sid
+            )
         if payload is not None:
             self._emit_to_room(code, "region:updated", payload)
         return payload

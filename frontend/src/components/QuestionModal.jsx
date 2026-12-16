@@ -283,6 +283,8 @@ export default function QuestionModal({
                 <div className="text-sm font-bold text-red-200">
                   {cooldownReason === "timeout"
                     ? "Время ответа истекло"
+                    : cooldownReason === "leave"
+                    ? "Штрафная пауза за выход из вопроса"
                     : "Неверный ответ — штрафная пауза"}
                 </div>
                 <div className="text-xs text-red-200/80">
@@ -315,7 +317,9 @@ export default function QuestionModal({
                 {cooldownRemainingSec}с
               </div>
               <p className="text-sm text-slate-300 font-medium">
-                Ожидайте окончания штрафной паузы после ошибки
+                {cooldownReason === "leave"
+                  ? "Ожидайте окончания штрафной паузы за выход из вопроса"
+                  : "Ожидайте окончания штрафной паузы после ошибки"}
               </p>
               <p className="text-xs text-slate-500">
                 Вопрос появится автоматически, и отсчёт 30 секунд начнётся сразу после паузы.
@@ -371,7 +375,7 @@ export default function QuestionModal({
           <span>
             {isOnCooldown
               ? `Кулдаун не сбрасывается при закрытии (${cooldownRemainingSec} с)`
-              : "Ответ засчитывается сразу"}
+              : `Выход из вопроса — пауза ${cooldownTotalSeconds} с (шкала не меняется)`}
           </span>
           <button
             type="button"

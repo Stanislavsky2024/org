@@ -385,6 +385,20 @@ export default function PlayerRoomPage() {
       });
     });
 
+    socket.on("region:left", (payload) => {
+      if (!payload) return;
+      syncServerTime(payload.server_time);
+      const cdSecs = Number(payload.cooldown_seconds) || 0;
+      if (payload.cooldown_until && cdSecs > 0) {
+        applyCooldown(payload.cooldown_until, "leave", cdSecs);
+        showToast(
+          `Вы вышли из вопроса — штрафная пауза ${cdSecs} с (прогресс шкалы сохранён).`,
+          "warning",
+          4000
+        );
+      }
+    });
+
     socket.on("question:assigned", (payload) => {
       setQuestionSubmitting(false);
       syncServerTime(payload?.server_time);

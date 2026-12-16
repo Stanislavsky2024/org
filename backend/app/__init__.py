@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
+import json
+import logging
+from pathlib import Path
 from urllib.parse import urlparse
 
 from flask import Flask, jsonify
@@ -14,6 +18,51 @@ from app.extensions import db, socketio
 from app.game.engine import GameEngine
 from app.game.runtime import GameError
 from app.sockets.handlers import register_socket_handlers
+
+logger = logging.getLogger(__name__)
+DEFAULT_QUESTIONS_SEED_PATH = Path(__file__).resolve().parent / "data" / "questions_seed.json.gz"
+
+
+def seed_questions_if_empty(seed_path: Path | None = None) -> int:
+    """Автоматически наполняет таблицу questions из questions_seed.json.gz, если БД пуста."""
+    from app.models import Question, compute_text_hash
+
+    if db.session.query(Question.id).count() > 0:
+        return 0
+
+    path = seed_path or DEFAULT_QUESTIONS_SEED_PATH
+    if not path.is_file():
+        logger.warning("Файл сида вопросов не найден: %s", path)
+        return 0
+
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            raw_items = json.load(fh)
+    else:
+        with path.open("r", encoding="utf-8") as fh:
+            raw_items = json.load(fh)
+
+    if not isinstance(raw_items, list) or not raw_items:
+        return 0
+
+    mappings = []
+    for item in raw_items:
+        text = str(item["text"])
+        mappings.append(
+            {
+                "region_id": str(item["region_id"]),
+                "category": str(item.get("category", "geography")),
+                "text": text,
+                "options_json": list(item["options"]),
+                "correct_index": int(item["correct_index"]),
+                "text_hash": str(item.get("text_hash") or compute_text_hash(text)),
+            }
+        )
+
+    db.session.bulk_insert_mappings(Question, mappings)
+    db.session.commit()
+    logger.info("Автозагрузка вопросов завершена: добавлено %d вопросов из %s", len(mappings), path.name)
+    return len(mappings)
 
 
 def _build_socketio_cors_allowed_origins(configured: str | list[str] | None):
@@ -98,5 +147,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     with app.app_context():
         db.create_all()
+        if not app.config.get("TESTING") or app.config.get("AUTO_SEED_QUESTIONS"):
+            seed_questions_if_empty()
 
     return app

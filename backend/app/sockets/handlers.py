@@ -142,6 +142,7 @@ def register_socket_handlers(sio: SocketIO) -> None:
                 session.room_code,
                 session.player_id,
                 region_id,
+                preferred_sid=request.sid,
             )
         except GameError as err:
             _emit_error(err.code, err.message)

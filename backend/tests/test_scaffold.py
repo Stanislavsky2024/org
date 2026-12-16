@@ -75,3 +75,29 @@ def test_frontend_map_json_matches_regions_json():
         assert len(item["centroid"]) == 2
         assert item["tricolor_band"] in ("white", "blue", "red")
         assert item["callout"] is None
+
+
+def test_auto_seed_questions_populates_empty_db_on_startup(tmp_path):
+    from app import create_app, seed_questions_if_empty
+
+    db_path = tmp_path / "auto_seed.db"
+    seeded_app = create_app(
+        {
+            "TESTING": True,
+            "AUTO_SEED_QUESTIONS": True,
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path.as_posix()}",
+            "SECRET_KEY": "test-secret",
+            "ADMIN_PASSWORD": "test-password",
+            "SOCKETIO_ASYNC_MODE": "threading",
+            "ENABLE_BACKGROUND_TIMERS": False,
+        }
+    )
+    with seeded_app.app_context():
+        res = seeded_app.test_client().get("/api/health")
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["status"] == "ok"
+        assert body["questions_count"] == 6150
+        # Повторный вызов идемпотентен и не добавляет дубликаты
+        assert seed_questions_if_empty() == 0
+        db.session.remove()
