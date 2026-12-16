@@ -68,6 +68,14 @@ def get_room(code: str):
     return jsonify({"room": snapshot}), 200
 
 
+@admin_bp.delete("/rooms/<code>")
+@require_admin
+def delete_room(code: str):
+    engine = get_game_engine(current_app)
+    result = engine.delete_room(code)
+    return jsonify(result), 200
+
+
 @admin_bp.post("/rooms/<code>/start-selection")
 @require_admin
 def start_selection(code: str):

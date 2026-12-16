@@ -373,6 +373,21 @@ class RuntimeRegistry:
             if session is not None:
                 session.team_id = team_id
 
+    def remove_room(self, room_code: str) -> None:
+        code = room_code.strip().upper()
+        with self._lock:
+            runtime = self._rooms.pop(code, None)
+            for sid in [s for s, sess in self._sessions.items() if sess.room_code == code]:
+                self._sessions.pop(sid, None)
+        if runtime is not None:
+            with runtime.lock:
+                runtime.cancel_all_timers()
+                runtime.active_attempts.clear()
+                runtime.player_cooldowns.clear()
+                runtime.region_battles.clear()
+                runtime.selection_votes.clear()
+                runtime.player_sids.clear()
+
     def shutdown_all(self) -> None:
         with self._lock:
             rooms = list(self._rooms.values())

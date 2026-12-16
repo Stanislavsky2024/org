@@ -279,3 +279,79 @@ def test_socketio_cors_allows_same_origin_behind_proxy_and_blocks_foreign(app):
     assert _build_socketio_cors_allowed_origins("*") == "*"
     assert _build_socketio_cors_allowed_origins(["*"]) == "*"
 
+
+def test_admin_delete_room_cleans_db_runtime_and_notifies_clients(
+    app, client, engine, fake_clock, admin_headers, seed_questions
+):
+    from app.models import GameEvent, Player, Room, RoomRegion, Team, TeamUsedQuestion
+
+    seed_questions(["RU-MOS", "RU-TVE", "RU-SVE"], per_region=4)
+    questions_before = db.session.query(Question.id).count()
+
+    # Создаём комнату и доводим её до активного вопроса (чтобы появились TeamUsedQuestion, события и активный слот)
+    res_room = client.post(
+        "/api/admin/rooms",
+        headers=admin_headers,
+        json={"team_count": 2, "max_players_per_team": 3, "scale_length": 3, "duration_minutes": 20},
+    )
+    assert res_room.status_code == 201
+    code = res_room.get_json()["room"]["code"]
+    t1 = res_room.get_json()["room"]["teams"][0]["id"]
+    t2 = res_room.get_json()["room"]["teams"][1]["id"]
+
+    j1 = client.post(f"/api/rooms/{code}/join", json={"first_name": "А", "last_name": "Один"}).get_json()
+    j2 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Б", "last_name": "Два"}).get_json()
+    engine.select_team(code, j1["player"]["id"], t1)
+    engine.select_team(code, j2["player"]["id"], t2)
+    engine.start_selection(code)
+    fake_clock.advance(20)
+    engine.vote_starting_region(code, j1["player"]["id"], "RU-MOS")
+    engine.vote_starting_region(code, j2["player"]["id"], "RU-SVE")
+    engine.start_game(code)
+    engine.enter_region(code, j1["player"]["id"], "RU-TVE")
+
+    room_id = db.session.query(Room.id).filter_by(code=code).scalar()
+    assert db.session.query(TeamUsedQuestion).filter_by(room_id=room_id).count() >= 1
+
+    # Подключаем проектор, чтобы проверить получение room:deleted
+    c_proj = socketio.test_client(app)
+    c_proj.emit("room:join", {"room_code": code, "role": "projector"})
+    c_proj.get_received()
+
+    # Без токена -> 401
+    assert client.delete(f"/api/admin/rooms/{code}").status_code == 401
+
+    # Несуществующая комната -> 404
+    res_404 = client.delete("/api/admin/rooms/NOPE99", headers=admin_headers)
+    assert res_404.status_code == 404
+    assert res_404.get_json()["error"] == "NOT_FOUND"
+
+    # Удаляем комнату
+    res_del = client.delete(f"/api/admin/rooms/{code}", headers=admin_headers)
+    assert res_del.status_code == 200
+    body = res_del.get_json()
+    assert body["deleted"] is True
+    assert body["code"] == code
+
+    # Проектор получил room:deleted
+    proj_evs = c_proj.get_received()
+    assert any(e["name"] == "room:deleted" and e["args"][0]["code"] == code for e in proj_evs)
+
+    # Комната исчезла из API и всех связанных таблиц БД
+    assert client.get(f"/api/rooms/{code}").status_code == 404
+    assert client.get(f"/api/admin/rooms/{code}", headers=admin_headers).status_code == 404
+    rooms_list = client.get("/api/admin/rooms", headers=admin_headers).get_json()["rooms"]
+    assert all(r["code"] != code for r in rooms_list)
+
+    assert db.session.query(Room).filter_by(id=room_id).count() == 0
+    assert db.session.query(Team).filter_by(room_id=room_id).count() == 0
+    assert db.session.query(Player).filter_by(room_id=room_id).count() == 0
+    assert db.session.query(RoomRegion).filter_by(room_id=room_id).count() == 0
+    assert db.session.query(GameEvent).filter_by(room_id=room_id).count() == 0
+    assert db.session.query(TeamUsedQuestion).filter_by(room_id=room_id).count() == 0
+
+    # Общая таблица вопросов не затронута!
+    assert db.session.query(Question.id).count() == questions_before
+
+    c_proj.disconnect()
+

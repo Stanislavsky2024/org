@@ -198,6 +198,14 @@ export function getAdminRoom(adminToken, code, options = {}) {
   });
 }
 
+export function deleteAdminRoom(adminToken, code, options = {}) {
+  return apiRequest(`/admin/rooms/${encodeCode(code)}`, {
+    ...options,
+    method: "DELETE",
+    adminToken,
+  });
+}
+
 export function startSelection(adminToken, code, options = {}) {
   return apiRequest(`/admin/rooms/${encodeCode(code)}/start-selection`, {
     ...options,
@@ -241,6 +249,7 @@ export const api = {
   getAdminRooms,
   createAdminRoom,
   getAdminRoom,
+  deleteAdminRoom,
   startSelection,
   startGame,
   startKaliningrad,

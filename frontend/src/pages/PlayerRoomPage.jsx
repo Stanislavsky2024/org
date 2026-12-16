@@ -332,6 +332,19 @@ export default function PlayerRoomPage() {
       }
     });
 
+    socket.on("room:deleted", (payload) => {
+      setActiveQuestion(null);
+      setHeldRegionQuestion(null);
+      setKaliningradOpen(false);
+      setKaliningradQuestion(null);
+      setHeldKgdQuestion(null);
+      setStoredPlayerToken(normalizedCode, "");
+      setPlayerToken("");
+      setPlayer(null);
+      setRoom(null);
+      setBootError(payload?.message || "Комната была удалена администратором.");
+    });
+
     socket.on("selection:voting_opened", (payload) => {
       syncServerTime(payload?.server_time);
       setRoom((prev) =>

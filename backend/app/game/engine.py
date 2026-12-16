@@ -587,6 +587,35 @@ class GameEngine:
             room = self._get_room_or_raise(code)
             return self._build_snapshot_unlocked(room, runtime)
 
+    def delete_room(self, room_code: str) -> dict:
+        """Удаляет комнату, все связанные игровые сущности и останавливает её таймеры (таблица questions не затрагивается)."""
+        code = (room_code or "").strip().upper()
+        runtime = self.registry.get_room(code)
+        with runtime.lock:
+            room = self._get_room_or_raise(code)
+            room_id = room.id
+            runtime.cancel_all_timers()
+            runtime.active_attempts.clear()
+            runtime.player_cooldowns.clear()
+            runtime.region_battles.clear()
+            runtime.selection_votes.clear()
+
+            # Явно удаляем TeamUsedQuestion (в SQLite без PRAGMA foreign_keys=ON каскад FK не сработает)
+            db.session.query(TeamUsedQuestion).filter_by(room_id=room_id).delete(
+                synchronize_session=False
+            )
+            db.session.delete(room)
+            db.session.commit()
+
+        payload = {
+            "deleted": True,
+            "code": code,
+            "message": f"Комната {code} удалена администратором",
+        }
+        self._emit_to_room(code, "room:deleted", {"code": code, "message": payload["message"]})
+        self.registry.remove_room(code)
+        return payload
+
     def join_room_player(self, room_code: str, first_name: str, last_name: str) -> tuple[dict, dict]:
         code = (room_code or "").strip().upper()
         if not isinstance(first_name, str) or not isinstance(last_name, str):

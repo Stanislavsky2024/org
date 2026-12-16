@@ -15,11 +15,13 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
 } from "lucide-react";
 import {
   adminLogin,
   createAdminRoom,
+  deleteAdminRoom,
   finishGame,
   getAdminRoom,
   getAdminRooms,
@@ -81,6 +83,7 @@ export default function AdminPage() {
   // Actions & feedback
   const [actionBusy, setActionBusy] = useState("");
   const [confirmFinish, setConfirmFinish] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [bannerError, setBannerError] = useState("");
   const [bannerSuccess, setBannerSuccess] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
@@ -166,6 +169,7 @@ export default function AdminPage() {
       return;
     }
     setConfirmFinish(false);
+    setConfirmDelete(false);
     loadSelectedRoom(selectedCode, adminToken);
   }, [adminToken, selectedCode, loadSelectedRoom]);
 
@@ -399,6 +403,34 @@ export default function AdminPage() {
         handleLogout();
       } else {
         setBannerError(err?.message || "Не удалось выполнить действие");
+      }
+    } finally {
+      setActionBusy("");
+    }
+  };
+
+  const handleDeleteRoom = async () => {
+    if (!selectedCode || !adminToken) return;
+    const codeToDelete = selectedCode;
+    setBannerError("");
+    setBannerSuccess("");
+    setActionBusy("delete");
+    try {
+      await deleteAdminRoom(adminToken, codeToDelete);
+      setConfirmDelete(false);
+      setConfirmFinish(false);
+      setRoomSnapshot(null);
+      setRooms((prev) => {
+        const remaining = prev.filter((item) => item.code !== codeToDelete);
+        setSelectedCode(remaining[0]?.code || "");
+        return remaining;
+      });
+      setBannerSuccess(`Комната ${codeToDelete} удалена.`);
+    } catch (err) {
+      if (err?.status === 401 || err?.code === "UNAUTHORIZED") {
+        handleLogout();
+      } else {
+        setBannerError(err?.message || "Не удалось удалить комнату");
       }
     } finally {
       setActionBusy("");
@@ -883,16 +915,52 @@ export default function AdminPage() {
 
                 {/* Phase controls */}
                 <section className="bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6">
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <h2 className="text-base font-bold text-white">Управление фазами игры</h2>
-                    <button
-                      type="button"
-                      onClick={() => loadSelectedRoom(roomSnapshot.code, adminToken)}
-                      className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Синхронизировать</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => loadSelectedRoom(roomSnapshot.code, adminToken)}
+                        className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white transition"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Синхронизировать</span>
+                      </button>
+
+                      {!confirmDelete ? (
+                        <button
+                          type="button"
+                          disabled={Boolean(actionBusy)}
+                          onClick={() => setConfirmDelete(true)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 disabled:opacity-50 text-xs font-semibold text-red-300 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Удалить комнату</span>
+                        </button>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(actionBusy)}
+                            onClick={handleDeleteRoom}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-bold text-white transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {actionBusy === "delete" ? "Удаление..." : "Подтвердить удаление"}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(actionBusy)}
+                            onClick={() => setConfirmDelete(false)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition"
+                          >
+                            Отмена
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

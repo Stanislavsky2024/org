@@ -122,6 +122,11 @@ export default function ProjectorPage() {
       }
     });
 
+    socket.on("room:deleted", (payload) => {
+      setRoom(null);
+      setErrorMessage(payload?.message || "Комната была удалена администратором.");
+    });
+
     socket.on("selection:voting_opened", (payload) => {
       if (payload?.server_time) {
         syncServerTime(payload.server_time);
