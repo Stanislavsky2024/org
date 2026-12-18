@@ -355,3 +355,96 @@ def test_admin_delete_room_cleans_db_runtime_and_notifies_clients(
 
     c_proj.disconnect()
 
+
+def test_admin_kick_player_in_lobby_rejoin_and_in_active_duel(
+    app, client, engine, fake_clock, admin_headers, seed_questions
+):
+    """Кик игрока в лобби (с повторным входом без бана) и во время активной дуэли."""
+    seed_questions(["RU-MOS", "RU-TVE", "RU-YAR", "RU-KOS", "RU-SVE"], per_region=4)
+
+    res_room = client.post(
+        "/api/admin/rooms",
+        headers=admin_headers,
+        json={"team_count": 2, "max_players_per_team": 3, "scale_length": 3, "duration_minutes": 20},
+    )
+    code = res_room.get_json()["room"]["code"]
+    t1 = res_room.get_json()["room"]["teams"][0]["id"]
+    t2 = res_room.get_json()["room"]["teams"][1]["id"]
+
+    # 1. Игрок заходит в лобби, выбирает команду, подключает сокет
+    j1 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Иван", "last_name": "Петров"}).get_json()
+    p1_id = j1["player"]["id"]
+    p1_tok = j1["player"]["session_token"]
+    engine.select_team(code, p1_id, t1)
+
+    c1 = socketio.test_client(app)
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": p1_tok})
+    c1.get_received()
+
+    # Без токена админа -> 401
+    assert client.post(f"/api/admin/rooms/{code}/players/{p1_id}/kick").status_code == 401
+
+    # Админ кикает p1 в лобби
+    res_kick = client.post(f"/api/admin/rooms/{code}/players/{p1_id}/kick", headers=admin_headers)
+    assert res_kick.status_code == 200
+    assert res_kick.get_json()["kicked"] is True
+    assert res_kick.get_json()["player_id"] == p1_id
+
+    # Кикнутый сокет получил player_kicked
+    evs_c1 = c1.get_received()
+    assert any(e["name"] == "player_kicked" and e["args"][0]["player_id"] == p1_id for e in evs_c1)
+
+    # Старый токен больше недействителен (401)
+    assert client.get(f"/api/rooms/{code}/me", headers={"X-Player-Token": p1_tok}).status_code == 401
+    c1.disconnect()
+
+    # БЕЗ БАНА: игрок с тем же именем и фамилией свободно регистрируется заново!
+    j1_rejoin = client.post(f"/api/rooms/{code}/join", json={"first_name": "Иван", "last_name": "Петров"})
+    assert j1_rejoin.status_code == 201
+    p1_new_id = j1_rejoin.get_json()["player"]["id"]
+    p1_new_tok = j1_rejoin.get_json()["player"]["session_token"]
+    assert p1_new_tok != p1_tok
+
+    # 2. Проверка кика во время активной дуэли
+    j2 = client.post(f"/api/rooms/{code}/join", json={"first_name": "Анна", "last_name": "Смирнова"}).get_json()
+    p2_id = j2["player"]["id"]
+    p2_tok = j2["player"]["session_token"]
+
+    engine.select_team(code, p1_new_id, t1)
+    engine.select_team(code, p2_id, t2)
+    engine.start_selection(code)
+    fake_clock.advance(20)
+    engine.vote_starting_region(code, p1_new_id, "RU-MOS")
+    engine.vote_starting_region(code, p2_id, "RU-KOS")
+    engine.start_game(code)
+
+    c1_new = socketio.test_client(app)
+    c2 = socketio.test_client(app)
+    c1_new.emit("room:join", {"room_code": code, "role": "player", "player_token": p1_new_tok})
+    c2.emit("room:join", {"room_code": code, "role": "player", "player_token": p2_tok})
+    c1_new.get_received()
+    c2.get_received()
+
+    # Оба игрока входят в общий соседний регион RU-YAR -> активная дуэль T1 vs T2
+    engine.enter_region(code, p1_new_id, "RU-YAR")
+    engine.enter_region(code, p2_id, "RU-YAR")
+    c1_new.get_received()
+    c2.get_received()
+
+    # Админ кикает p1_new прямо из дуэли
+    res_kick_duel = client.post(
+        f"/api/admin/rooms/{code}/players/{p1_new_id}/kick", headers=admin_headers
+    )
+    assert res_kick_duel.status_code == 200
+    snap_after = res_kick_duel.get_json()["room"]
+    assert snap_after["regions"]["RU-YAR"]["duel"]["slots"] == {str(t2): 1}
+
+    # Кикнутый игрок получил player_kicked, а соперник c2 получил region:updated и room:state
+    assert any(e["name"] == "player_kicked" for e in c1_new.get_received())
+    c2_evs = c2.get_received()
+    assert any(e["name"] == "region:updated" and e["args"][0]["region_id"] == "RU-YAR" for e in c2_evs)
+    assert any(e["name"] == "room:state" for e in c2_evs)
+
+    c1_new.disconnect()
+    c2.disconnect()
+

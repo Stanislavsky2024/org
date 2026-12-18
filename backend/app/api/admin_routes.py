@@ -76,6 +76,14 @@ def delete_room(code: str):
     return jsonify(result), 200
 
 
+@admin_bp.post("/rooms/<code>/players/<int:player_id>/kick")
+@require_admin
+def kick_player(code: str, player_id: int):
+    engine = get_game_engine(current_app)
+    result = engine.kick_player(code, player_id)
+    return jsonify(result), 200
+
+
 @admin_bp.post("/rooms/<code>/start-selection")
 @require_admin
 def start_selection(code: str):

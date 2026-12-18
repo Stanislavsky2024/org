@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Flame,
+  HelpCircle,
   Lock,
   LogOut,
   MapPin,
@@ -28,6 +29,7 @@ import {
   computeServerOffsetMs,
   formatPercent,
   formatPlayerName,
+  getRemainingSeconds,
   pluralize,
   STATUS_LABELS,
 } from "../lib/format.js";
@@ -36,6 +38,7 @@ import CountdownTimer from "../components/CountdownTimer.jsx";
 import DualLeaderboard from "../components/DualLeaderboard.jsx";
 import QuestionModal from "../components/QuestionModal.jsx";
 import KaliningradModal from "../components/KaliningradModal.jsx";
+import HelpModal from "../components/HelpModal.jsx";
 
 function prependUniqueEvent(prevEvents, newEvent) {
   if (!newEvent) return prevEvents || [];
@@ -83,6 +86,9 @@ export default function PlayerRoomPage() {
   const [cooldownUntil, setCooldownUntil] = useState(null);
   const [cooldownDuration, setCooldownDuration] = useState(null);
   const [cooldownReason, setCooldownReason] = useState(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [kickedNotice, setKickedNotice] = useState("");
+  const [pendingForfeitAttemptId, setPendingForfeitAttemptId] = useState(null);
 
   // Toast notifications
   const [toast, setToast] = useState(null);
@@ -91,6 +97,25 @@ export default function PlayerRoomPage() {
   const myTeamRef = useRef(null);
   const activeQuestionRef = useRef(null);
   const kaliningradQuestionRef = useRef(null);
+  const pendingForfeitRef = useRef(null);
+
+  const clearPendingForfeit = useCallback(() => {
+    pendingForfeitRef.current = null;
+    setPendingForfeitAttemptId(null);
+  }, []);
+
+  const emitForfeitQuestion = useCallback(
+    (attemptId, questionId) => {
+      if (!attemptId || !socketRef.current) return;
+      socketRef.current.emit("forfeit_question", {
+        attempt_id: attemptId,
+        question_id: questionId ?? null,
+        room_code: normalizedCode,
+        reason: "left_page",
+      });
+    },
+    [normalizedCode]
+  );
 
   const syncServerTime = useCallback((serverTimeIso) => {
     if (!serverTimeIso) return;
@@ -333,6 +358,7 @@ export default function PlayerRoomPage() {
     });
 
     socket.on("room:deleted", (payload) => {
+      clearPendingForfeit();
       setActiveQuestion(null);
       setHeldRegionQuestion(null);
       setKaliningradOpen(false);
@@ -343,6 +369,33 @@ export default function PlayerRoomPage() {
       setPlayer(null);
       setRoom(null);
       setBootError(payload?.message || "Комната была удалена администратором.");
+    });
+
+    socket.on("player_kicked", (payload) => {
+      const msg =
+        payload?.message ||
+        "Ведущий удалил вас из комнаты. Вы можете зарегистрироваться заново.";
+      clearPendingForfeit();
+      setActiveQuestion(null);
+      setHeldRegionQuestion(null);
+      setQuestionSubmitting(false);
+      setKaliningradOpen(false);
+      setKaliningradQuestion(null);
+      setHeldKgdQuestion(null);
+      setKaliningradSubmitting(false);
+      setCooldownUntil(null);
+      setCooldownDuration(null);
+      setCooldownReason(null);
+      setStoredPlayerToken(normalizedCode, "");
+      try {
+        sessionStorage.removeItem(`cd_player_token_${normalizedCode}`);
+      } catch {
+        // ignore storage errors
+      }
+      setPlayerToken("");
+      setPlayer(null);
+      setKickedNotice(msg);
+      showToast(msg, "warning", 5000);
     });
 
     socket.on("selection:voting_opened", (payload) => {
@@ -418,20 +471,35 @@ export default function PlayerRoomPage() {
       if (payload?.cooldown_until) {
         applyCooldown(payload.cooldown_until, null, Number(payload.cooldown_seconds) || null);
       }
+      if (
+        pendingForfeitRef.current &&
+        payload?.attempt_id &&
+        payload.attempt_id === pendingForfeitRef.current.attemptId
+      ) {
+        // Если после разморозки WebSocket сервер вернул тот же вопрос — немедленно досылаем forfeit
+        emitForfeitQuestion(
+          pendingForfeitRef.current.attemptId,
+          pendingForfeitRef.current.questionId
+        );
+      } else {
+        clearPendingForfeit();
+      }
       setHeldRegionQuestion(null);
       setActiveQuestion(payload || null);
     });
 
     socket.on("question:result", (payload) => {
       setQuestionSubmitting(false);
+      clearPendingForfeit();
       if (!payload) return;
       syncServerTime(payload.server_time || payload.next_question?.server_time);
 
+      const isForfeited = Boolean(payload.forfeited || payload.reason === "left_page");
       const hasCooldown = Boolean(payload.cooldown_until && Number(payload.cooldown_seconds) > 0);
       if (hasCooldown) {
         applyCooldown(
           payload.cooldown_until,
-          payload.reason === "timeout" ? "timeout" : "wrong",
+          isForfeited ? "left_page" : payload.reason === "timeout" ? "timeout" : "wrong",
           Number(payload.cooldown_seconds)
         );
       }
@@ -439,7 +507,13 @@ export default function PlayerRoomPage() {
       if (payload.battle_ended || !payload.next_question) {
         setHeldRegionQuestion(null);
         setActiveQuestion(null);
-        if (payload.battle_end_reason === "captured") {
+        if (isForfeited) {
+          showToast(
+            "Вы покинули страницу — ответ засчитан как неверный.",
+            "error",
+            4500
+          );
+        } else if (payload.battle_end_reason === "captured") {
           showToast("Регион захвачен!", "success", 3000);
         } else if (payload.battle_end_reason === "lost") {
           showToast("Битва за регион завершена.", "info", 3000);
@@ -494,6 +568,18 @@ export default function PlayerRoomPage() {
       if (payload.cooldown_until) {
         applyCooldown(payload.cooldown_until, null, Number(payload.cooldown_seconds) || null);
       }
+      if (
+        pendingForfeitRef.current &&
+        payload.attempt_id &&
+        payload.attempt_id === pendingForfeitRef.current.attemptId
+      ) {
+        emitForfeitQuestion(
+          pendingForfeitRef.current.attemptId,
+          pendingForfeitRef.current.questionId
+        );
+      } else {
+        clearPendingForfeit();
+      }
       setHeldKgdQuestion(null);
       setKaliningradQuestion(payload);
       if (typeof payload.own_team_score === "number") {
@@ -504,6 +590,7 @@ export default function PlayerRoomPage() {
 
     socket.on("kaliningrad:result", (payload) => {
       setKaliningradSubmitting(false);
+      clearPendingForfeit();
       if (!payload) return;
       syncServerTime(payload.server_time || payload.next_question?.server_time);
       if (typeof payload.own_team_score === "number") {
@@ -514,11 +601,12 @@ export default function PlayerRoomPage() {
           prev ? { ...prev, correct_answers: (prev.correct_answers ?? 0) + 1 } : prev
         );
       }
+      const isForfeited = Boolean(payload.forfeited || payload.reason === "left_page");
       const hasCooldown = Boolean(payload.cooldown_until && Number(payload.cooldown_seconds) > 0);
       if (hasCooldown) {
         applyCooldown(
           payload.cooldown_until,
-          payload.reason === "timeout" ? "timeout" : "wrong",
+          isForfeited ? "left_page" : payload.reason === "timeout" ? "timeout" : "wrong",
           Number(payload.cooldown_seconds)
         );
       }
@@ -530,6 +618,13 @@ export default function PlayerRoomPage() {
         }
         setKaliningradQuestion(payload.next_question);
       } else {
+        if (isForfeited) {
+          showToast(
+            "Вы покинули страницу — ответ засчитан как неверный.",
+            "error",
+            4500
+          );
+        }
         setHeldKgdQuestion(null);
         setKaliningradQuestion(null);
       }
@@ -542,6 +637,7 @@ export default function PlayerRoomPage() {
     });
 
     socket.on("kaliningrad:ended", (payload) => {
+      clearPendingForfeit();
       setKaliningradOpen(false);
       setKaliningradQuestion(null);
       setHeldKgdQuestion(null);
@@ -578,6 +674,7 @@ export default function PlayerRoomPage() {
     });
 
     socket.on("game:finished", (payload) => {
+      clearPendingForfeit();
       setActiveQuestion(null);
       setHeldRegionQuestion(null);
       setQuestionSubmitting(false);
@@ -603,7 +700,95 @@ export default function PlayerRoomPage() {
       socketRef.current = null;
       setSocketConnected(false);
     };
-  }, [normalizedCode, playerToken, player?.id, showToast, syncServerTime, applyCooldown]);
+  }, [
+    normalizedCode,
+    playerToken,
+    player?.id,
+    showToast,
+    syncServerTime,
+    applyCooldown,
+    clearPendingForfeit,
+    emitForfeitQuestion,
+  ]);
+
+  // Анти-чит: отслеживание ухода со страницы (visibilitychange + pagehide)
+  // Активно ТОЛЬКО пока у игрока открыт активный неотвеченный вопрос (регион или блиц).
+  const activeAttemptForAntiCheat = useMemo(() => {
+    const isKgdActive = room?.timers?.kaliningrad_status === "active";
+    if (
+      kaliningradOpen &&
+      isKgdActive &&
+      kaliningradQuestion?.attempt_id &&
+      kaliningradQuestion?.question
+    ) {
+      return {
+        attemptId: kaliningradQuestion.attempt_id,
+        questionId: kaliningradQuestion.question?.id ?? null,
+        cooldownUntil: kaliningradQuestion.cooldown_until || null,
+        submitting: kaliningradSubmitting,
+      };
+    }
+    if (activeQuestion?.attempt_id && activeQuestion?.question) {
+      return {
+        attemptId: activeQuestion.attempt_id,
+        questionId: activeQuestion.question?.id ?? null,
+        cooldownUntil: activeQuestion.cooldown_until || null,
+        submitting: questionSubmitting,
+      };
+    }
+    return null;
+  }, [
+    room?.timers?.kaliningrad_status,
+    kaliningradOpen,
+    kaliningradQuestion,
+    kaliningradSubmitting,
+    activeQuestion,
+    questionSubmitting,
+  ]);
+
+  useEffect(() => {
+    if (!activeAttemptForAntiCheat || activeAttemptForAntiCheat.submitting) {
+      return undefined;
+    }
+
+    const { attemptId, questionId, cooldownUntil: qCooldownUntil } = activeAttemptForAntiCheat;
+
+    const isCurrentlyInCooldown = () => {
+      const cdA = cooldownUntil ? getRemainingSeconds(cooldownUntil, serverOffsetMs) : 0;
+      const cdB = qCooldownUntil ? getRemainingSeconds(qCooldownUntil, serverOffsetMs) : 0;
+      return Math.max(cdA, cdB) > 0;
+    };
+
+    const triggerForfeit = () => {
+      if (isCurrentlyInCooldown()) return;
+      pendingForfeitRef.current = { attemptId, questionId };
+      setPendingForfeitAttemptId(attemptId);
+      emitForfeitQuestion(attemptId, questionId);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        triggerForfeit();
+      } else if (document.visibilityState === "visible") {
+        // Защита от заморозки WebSocket на iOS/Android: если сервер ещё не подтвердил
+        // forfeit для этого вопроса, немедленно повторяем отправку при возврате.
+        if (pendingForfeitRef.current?.attemptId === attemptId) {
+          emitForfeitQuestion(attemptId, pendingForfeitRef.current.questionId);
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      triggerForfeit();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [activeAttemptForAntiCheat, cooldownUntil, serverOffsetMs, emitForfeitQuestion]);
 
   // Registration handler
   const handleJoinSubmit = async (e) => {
@@ -616,6 +801,7 @@ export default function PlayerRoomPage() {
     }
 
     setJoinError("");
+    setKickedNotice("");
     setJoining(true);
     try {
       const res = await joinRoom(normalizedCode, {
@@ -855,6 +1041,15 @@ export default function PlayerRoomPage() {
             Введите имя и фамилию, чтобы присоединиться к игре. Пароль не требуется.
           </p>
 
+          {kickedNotice && (
+            <div
+              role="status"
+              className="mb-4 rounded-xl bg-amber-500/15 border border-amber-400/40 px-3.5 py-2.5 text-sm text-amber-200"
+            >
+              {kickedNotice}
+            </div>
+          )}
+
           <form onSubmit={handleJoinSubmit} className="space-y-4">
             <div>
               <label
@@ -985,6 +1180,16 @@ export default function PlayerRoomPage() {
                   urgentThreshold={5}
                 />
               )}
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              aria-label="Подсказки"
+              title="Подсказки"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/90 text-xs font-semibold text-sky-300 hover:text-sky-200 transition"
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xs:inline sm:inline">Подсказки</span>
+            </button>
             <span
               title={socketConnected ? "Подключено" : "Переподключение..."}
               className={`p-1.5 rounded-lg border ${
@@ -1365,14 +1570,19 @@ export default function PlayerRoomPage() {
         questionPayload={activeQuestion}
         heldQuestion={heldRegionQuestion}
         regionState={activeRegionState}
+        currentTeamId={myTeam?.id ?? null}
         teams={room?.teams || []}
         scaleLength={room?.config?.scale_length || 3}
         submitting={questionSubmitting}
+        forfeitPending={Boolean(
+          pendingForfeitAttemptId && activeQuestion?.attempt_id === pendingForfeitAttemptId
+        )}
         serverOffsetMs={serverOffsetMs}
         cooldownUntil={cooldownUntil}
         cooldownDuration={cooldownDuration}
         cooldownReason={cooldownReason}
         onCooldownEnd={handleCooldownEnd}
+        onOpenHelp={() => setHelpOpen(true)}
         onAnswer={handleQuestionAnswer}
         onClose={handleCloseQuestion}
       />
@@ -1392,13 +1602,20 @@ export default function PlayerRoomPage() {
         teamName={myTeam?.name || ""}
         teamColor={myTeam?.color || "#F59E0B"}
         submitting={kaliningradSubmitting}
+        forfeitPending={Boolean(
+          pendingForfeitAttemptId && kaliningradQuestion?.attempt_id === pendingForfeitAttemptId
+        )}
         onCooldownEnd={handleCooldownEnd}
+        onOpenHelp={() => setHelpOpen(true)}
         onAnswer={handleKaliningradAnswer}
         onClose={() => {
           setHeldKgdQuestion(null);
           setKaliningradOpen(false);
         }}
       />
+
+      {/* Player Help / Rules Modal (accessible without resetting active question) */}
+      <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

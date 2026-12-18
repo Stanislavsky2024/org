@@ -616,6 +616,83 @@ class GameEngine:
         self.registry.remove_room(code)
         return payload
 
+    def kick_player(self, room_code: str, player_id: int) -> dict:
+        """Удаляет игрока из комнаты, команды, активного региона и дуэли (без бана)."""
+        code = (room_code or "").strip().upper()
+        runtime = self.registry.get_room(code)
+        region_updates: list[dict] = []
+        kicked_sids: list[str] = []
+        old_team_id: int | None = None
+
+        with runtime.lock:
+            room = self._get_room_or_raise(code)
+            player = self._get_player_or_raise(room, player_id)
+            old_team_id = player.team_id
+            kicked_sids = runtime.get_player_sids(player.id)
+
+            # Убираем голос игрока в фазе выбора стартового региона
+            if old_team_id is not None and old_team_id in runtime.selection_votes:
+                runtime.selection_votes[old_team_id].pop(player.id, None)
+                if not runtime.selection_votes[old_team_id]:
+                    runtime.selection_votes.pop(old_team_id, None)
+
+            # Освобождаем активный вопрос и все слоты игрока в регионах/дуэлях
+            affected_regions: set[str] = set()
+            att = runtime.active_attempts.get(player.id)
+            if att is not None:
+                if att.mode == "region":
+                    affected_regions.add(att.region_id)
+                else:
+                    att.cancel_timer()
+                    runtime.active_attempts.pop(player.id, None)
+
+            for rid, battle in list(runtime.region_battles.items()):
+                if any(player.id in pids for pids in battle.slots.values()):
+                    affected_regions.add(rid)
+
+            for rid in sorted(affected_regions):
+                upd = self._release_player_region_slot_unlocked(room, runtime, player.id, rid)
+                if upd is not None:
+                    region_updates.append(upd)
+
+            runtime.player_cooldowns.pop(player.id, None)
+            runtime.player_sids.pop(player.id, None)
+
+            db.session.delete(player)
+            db.session.commit()
+            snapshot = self._build_snapshot_unlocked(room, runtime)
+
+        kick_message = "Ведущий удалил вас из комнаты. Вы можете зарегистрироваться заново."
+        kick_payload = {
+            "player_id": player_id,
+            "room_code": code,
+            "message": kick_message,
+        }
+        room_ch = self.room_channel(code)
+        team_ch = self.team_channel(code, old_team_id) if old_team_id is not None else None
+
+        for sid in kicked_sids:
+            self._emit("player_kicked", kick_payload, to=sid)
+            self.registry.pop_session(sid)
+            server = getattr(socketio, "server", None)
+            if server is not None:
+                try:
+                    server.leave_room(sid, room_ch)
+                    if team_ch is not None:
+                        server.leave_room(sid, team_ch)
+                except Exception:
+                    pass
+
+        for upd in region_updates:
+            self._emit_to_room(code, "region:updated", upd)
+        self._emit_to_room(code, "room:state", snapshot)
+
+        return {
+            "kicked": True,
+            "player_id": player_id,
+            "room": snapshot,
+        }
+
     def join_room_player(self, room_code: str, first_name: str, last_name: str) -> tuple[dict, dict]:
         code = (room_code or "").strip().upper()
         if not isinstance(first_name, str) or not isinstance(last_name, str):
@@ -1412,11 +1489,18 @@ class GameEngine:
                     409,
                 )
 
-            # Если игрок был в другом регионе — освобождаем старый слот без изменения шкалы,
-            # но при добровольном побеге от активного вопроса накладываем штрафной кулдаун
+            # Если игрок был в другом регионе — освобождаем старый слот без изменения шкалы.
+            # Из своего региона выходим без штрафа; при побеге из нейтрального/чужого — кулдаун.
             if existing is not None and existing.mode == "region" and existing.region_id != rid:
+                old_rr = (
+                    db.session.query(RoomRegion)
+                    .filter_by(room_id=room.id, region_id=existing.region_id)
+                    .first()
+                )
+                leaving_own = old_rr is not None and old_rr.owner_team_id == team.id
                 if (
-                    runtime.get_active_cooldown(player.id, now) is None
+                    not leaving_own
+                    and runtime.get_active_cooldown(player.id, now) is None
                     and self.wrong_answer_cooldown_seconds > 0
                 ):
                     runtime.set_cooldown(
@@ -1471,7 +1555,8 @@ class GameEngine:
 
             now = self.now()
             # Штраф за добровольный выход из активного вопроса: 20-секундный кулдаун,
-            # при этом прогресс шкалы контроля НЕ меняется
+            # при этом прогресс шкалы контроля НЕ меняется.
+            # Выход из СВОЕГО региона (owner_team_id == team_id) выполняется без штрафа и без кулдауна.
             had_active_attempt = (
                 att is not None
                 and att.mode == "region"
@@ -1479,8 +1564,24 @@ class GameEngine:
                 and room.status == "playing"
                 and room.kaliningrad_status != "active"
             )
+            rr_leaving = (
+                db.session.query(RoomRegion)
+                .filter_by(room_id=room.id, region_id=target_rid)
+                .first()
+            )
+            is_own_region = (
+                rr_leaving is not None
+                and att is not None
+                and rr_leaving.owner_team_id is not None
+                and rr_leaving.owner_team_id == att.team_id
+            )
             cd_until = runtime.get_active_cooldown(player_id, now)
-            if had_active_attempt and cd_until is None and self.wrong_answer_cooldown_seconds > 0:
+            if (
+                had_active_attempt
+                and not is_own_region
+                and cd_until is None
+                and self.wrong_answer_cooldown_seconds > 0
+            ):
                 cd_until = runtime.set_cooldown(
                     player_id,
                     now + timedelta(seconds=self.wrong_answer_cooldown_seconds),
@@ -1837,6 +1938,7 @@ class GameEngine:
         result_payload = {
             "attempt_id": attempt.attempt_id,
             "reason": reason,
+            "forfeited": reason == "left_page",
             "is_correct": is_correct,
             "region_id": rr.region_id,
             "scale_cells": build_scale_cells(
@@ -2224,6 +2326,7 @@ class GameEngine:
             result_payload = {
                 "attempt_id": attempt.attempt_id,
                 "reason": "answered",
+                "forfeited": False,
                 "is_correct": is_correct,
                 "own_team_score": team.kaliningrad_score,
                 "cooldown_seconds": cd_secs,
@@ -2284,6 +2387,7 @@ class GameEngine:
         result_payload = {
             "attempt_id": attempt.attempt_id,
             "reason": "timeout",
+            "forfeited": False,
             "is_correct": False,
             "own_team_score": team.kaliningrad_score,
             "cooldown_seconds": cd_secs,
@@ -2292,6 +2396,120 @@ class GameEngine:
             "next_question": next_q_payload,
         }
         self._emit_to_player(runtime, attempt.player_id, "kaliningrad:result", result_payload)
+        return result_payload
+
+    def forfeit_question(
+        self,
+        room_code: str,
+        player_id: int,
+        *,
+        attempt_id: str | None = None,
+        question_id: int | None = None,
+        reason: str = "left_page",
+        preferred_sid: str | None = None,
+    ) -> dict | None:
+        """Принудительный зачёт текущего открытого вопроса как неверного (уход со страницы).
+
+        Идемпотентен: если вопрос неактивен, уже отвечен, истёк, не совпадает по
+        attempt_id/question_id или игрок находится в штрафной паузе — безопасно
+        игнорируется и возвращает None без повторного штрафа.
+        """
+        code = (room_code or "").strip().upper()
+        runtime = self.registry.get_room(code)
+
+        # Нормализуем причину (для анти-чита всегда "left_page")
+        effective_reason = "left_page" if (reason or "left_page") == "left_page" else "left_page"
+
+        with runtime.lock:
+            room = db.session.query(Room).filter_by(code=code).first()
+            if room is None or room.status != "playing":
+                return None
+
+            now = self.now()
+            attempt = runtime.active_attempts.get(player_id)
+            if attempt is None or now > attempt.expires_at:
+                return None
+
+            # Проверяем совпадение attempt_id и/или question_id (защита от повторного вызова)
+            if attempt_id is not None:
+                if not isinstance(attempt_id, str) or attempt.attempt_id != attempt_id.strip():
+                    return None
+            if question_id is not None:
+                if isinstance(question_id, bool) or not isinstance(question_id, int):
+                    return None
+                if attempt.question_id != question_id:
+                    return None
+
+            # Если игрок сейчас в кулдауне — следующий вопрос ещё не активен для ответа
+            if runtime.get_active_cooldown(player_id, now) is not None:
+                return None
+
+            if attempt.mode == "region":
+                if room.kaliningrad_status == "active":
+                    return None
+                result_payload, _ = self._resolve_region_attempt_locked(
+                    room=room,
+                    runtime=runtime,
+                    attempt=attempt,
+                    is_correct=False,
+                    reason=effective_reason,
+                    preferred_sid=preferred_sid,
+                )
+                return result_payload
+
+            # Режим блица «Калининград»
+            if room.kaliningrad_status != "active":
+                return None
+            kgd_ends = ensure_utc(room.kaliningrad_ends_at)
+            if kgd_ends is not None and now > kgd_ends:
+                return None
+
+            attempt.cancel_timer()
+            runtime.active_attempts.pop(player_id, None)
+
+            player = db.session.get(Player, player_id)
+            team = db.session.get(Team, attempt.team_id)
+            if player is None or team is None or team.is_eliminated:
+                return None
+
+            player.total_answers += 1
+            cooldown_until: datetime | None = None
+            if self.kaliningrad_cooldown_seconds > 0:
+                cooldown_until = runtime.set_cooldown(
+                    player.id,
+                    now + timedelta(seconds=self.kaliningrad_cooldown_seconds),
+                )
+
+            next_att = self._issue_kaliningrad_attempt_unlocked(
+                room, runtime, player.id, team.id
+            )
+            db.session.commit()
+
+            next_q_payload = (
+                next_att.to_payload(
+                    now,
+                    own_team_score=team.kaliningrad_score,
+                    cooldown_until=runtime.get_active_cooldown(player.id, now),
+                )
+                if next_att is not None
+                else None
+            )
+            cd_secs, cd_iso = self._cooldown_fields(cooldown_until, now)
+            result_payload = {
+                "attempt_id": attempt.attempt_id,
+                "reason": effective_reason,
+                "forfeited": True,
+                "is_correct": False,
+                "own_team_score": team.kaliningrad_score,
+                "cooldown_seconds": cd_secs,
+                "cooldown_until": cd_iso,
+                "server_time": format_iso_utc(now),
+                "next_question": next_q_payload,
+            }
+
+        self._emit_to_player(
+            runtime, player_id, "kaliningrad:result", result_payload, preferred_sid=preferred_sid
+        )
         return result_payload
 
     def finish_kaliningrad(self, room_code: str) -> dict | None:

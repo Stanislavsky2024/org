@@ -176,13 +176,8 @@ class RegionBattleRuntime:
         return active[0] if active else None
 
     def opponent_for(self, team_id: int, owner_team_id: int | None) -> int | None:
-        """Возвращает ID команды-соперника для КА шкалы контроля, либо None в одиночном режиме."""
-        if owner_team_id is not None:
-            if team_id != owner_team_id:
-                # На занятом регионе слот №1 закреплён за владельцем даже при 0 защитниках
-                return owner_team_id
-            # Владелец защищается от активного захватчика или восстанавливает шкалу в одиночку
-            return self.attacker_team_id(owner_team_id)
+        """Возвращает ID команды-соперника только при активной дуэли с игроком противника, иначе None."""
+        del owner_team_id  # слот владельца зарезервирован при входе, но дуэль активна лишь при наличии игрока соперника
         others = [tid for tid in self.active_teams() if tid != team_id]
         return others[0] if others else None
 

@@ -185,11 +185,11 @@ def test_disconnect_and_offline_timeout_auto_release_slot(engine, fake_clock, se
     assert ans3["scale_cells"] == [t1, None, None]
     next_attempt_id = ans3["next_question"]["attempt_id"]
 
-    # Срабатывает 30с таймаут у оффлайн-игрока p3 -> штраф (-1 до 0) И слот автоматически освобождён!
+    # Срабатывает 30с таймаут у оффлайн-игрока p3 вне дуэли -> шкала не меняется И слот автоматически освобождён!
     timeout_res = engine.handle_question_timeout(code, next_attempt_id)
     assert timeout_res["reason"] == "timeout"
     assert timeout_res["is_correct"] is False
-    assert timeout_res["scale_cells"] == [None, None, None]
+    assert timeout_res["scale_cells"] == [t1, None, None]
     assert timeout_res["battle_ended"] is True
     assert timeout_res["battle_end_reason"] == "disconnected"
     assert timeout_res["next_question"] is None
@@ -294,16 +294,16 @@ def test_solo_owner_restoration_via_engine_closes_modal_when_full(engine, fake_c
 
     # Владелец может войти в повреждённый регион и восстановить шкалу
     q1, _ = engine.enter_region(code, p1, "RU-MOS")
-    # Ошибка в одиночном восстановлении: 1 -> 0 (+ 20с кулдаун)
+    # Ошибка в одиночном восстановлении (вне дуэли): шкала не меняется [t1, None, None] (+ 20с кулдаун)
     r_wrong, _ = engine.answer_question(code, p1, q1["attempt_id"], (_correct_idx(q1["question"]["id"]) + 1) % 4)
-    assert r_wrong["scale_cells"] == [None, None, None]
+    assert r_wrong["scale_cells"] == [t1, None, None]
     assert r_wrong["battle_ended"] is False
     assert r_wrong["cooldown_seconds"] == 20
     fake_clock.advance(20)
 
-    # 3 верных ответа: 0 -> 1 -> 2 -> 3 (полностью восстановлено, модалка закрывается!)
+    # 2 верных ответа: 1 -> 2 -> 3 (полностью восстановлено, модалка закрывается!)
     cur_q = r_wrong["next_question"]
-    for step in range(1, 4):
+    for step in range(2, 4):
         r, upd = engine.answer_question(code, p1, cur_q["attempt_id"], _correct_idx(cur_q["question"]["id"]))
         assert r["scale_cells"] == [t1] * step + [None] * (3 - step)
         assert upd["captured"] is False  # владелец не менялся
@@ -613,6 +613,283 @@ def test_leave_region_applies_cooldown_without_changing_scale_progress(
     res2, _ = engine.answer_question(code, p1, q_again["attempt_id"], _correct_idx(q_again["question"]["id"]))
     assert res2["is_correct"] is True
     assert res2["scale_cells"] == [t1, t1, None]
+
+    c1.disconnect()
+
+
+def test_leave_own_region_has_no_penalty_while_neutral_and_enemy_keep_cooldown(
+    app, engine, fake_clock, seed_questions
+):
+    """Выход из своего региона не накладывает штраф/кулдаун; из нейтрального/чужого — 20с кулдаун."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2)
+    )
+    t1, t2 = team_ids
+    p1 = players[t1][0]
+    tok1 = db.session.get(Player, p1).session_token
+
+    # Повредим свой регион RU-MOS (1/3) и сделаем соседний RU-YAR вражеским (owner=t2)
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_mos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-MOS").one()
+    rr_mos.scale_team_id = t1
+    rr_mos.scale_value = 1
+
+    rr_yar = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-YAR").one()
+    rr_yar.owner_team_id = t2
+    rr_yar.scale_team_id = t2
+    rr_yar.scale_value = 3
+    db.session.commit()
+
+    c1 = socketio.test_client(app)
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": tok1})
+    c1.get_received()
+
+    # 1. Вход в СВОЙ регион RU-MOS и досрочный выход -> БЕЗ штрафа и БЕЗ кулдауна!
+    engine.enter_region(code, p1, "RU-MOS")
+    c1.get_received()
+    c1.emit("region:leave", {"region_id": "RU-MOS"})
+    evs_own = c1.get_received()
+    left_own = next(e for e in evs_own if e["name"] == "region:left")["args"][0]
+    assert left_own["cooldown_seconds"] == 0
+    assert left_own["cooldown_until"] is None
+
+    # Сразу можно войти в соседний вражеский RU-YAR и ответить без ожидания
+    q_enemy, _ = engine.enter_region(code, p1, "RU-YAR")
+    assert q_enemy["cooldown_seconds"] == 0
+    assert q_enemy["cooldown_until"] is None
+
+    # 2. Досрочный выход из ЧУЖОГО региона RU-YAR -> 20с кулдаун (шкала не меняется)
+    c1.get_received()
+    c1.emit("region:leave", {"region_id": "RU-YAR"})
+    evs_enemy = c1.get_received()
+    left_enemy = next(e for e in evs_enemy if e["name"] == "region:left")["args"][0]
+    assert left_enemy["cooldown_seconds"] == 20
+    assert left_enemy["cooldown_until"] is not None
+
+    c1.disconnect()
+
+
+def test_wrong_answer_outside_duel_does_not_change_scale_but_inside_duel_favors_opponent(
+    engine, fake_clock, seed_questions
+):
+    """Ошибка вне активной дуэли (нейтральный и чужой без защитника) не меняет шкалу; в дуэли — даёт очко сопернику."""
+    from app.models import Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(2, 2)
+    )
+    t_k, t_z = team_ids
+    pk = players[t_k][0]
+    pz = players[t_z][0]
+
+    # Сделаем RU-YAR вражеским регионом команды Z со шкалой [Z, Z, None] (повреждена, защитников 0)
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_yar = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-YAR").one()
+    rr_yar.owner_team_id = t_z
+    rr_yar.scale_team_id = t_z
+    rr_yar.scale_value = 2
+    db.session.commit()
+
+    # 1. Нейтральный регион RU-TVE без соперников: +1, затем ошибка -> шкала НЕ меняется!
+    q_n, _ = engine.enter_region(code, pk, "RU-TVE")
+    r_n1, _ = engine.answer_question(code, pk, q_n["attempt_id"], _correct_idx(q_n["question"]["id"]))
+    assert r_n1["scale_cells"] == [t_k, None, None]
+
+    q_n2 = r_n1["next_question"]
+    r_n_wrong, _ = engine.answer_question(
+        code, pk, q_n2["attempt_id"], (_correct_idx(q_n2["question"]["id"]) + 1) % 4
+    )
+    assert r_n_wrong["is_correct"] is False
+    assert r_n_wrong["scale_cells"] == [t_k, None, None]  # изменение = 0!
+    engine.leave_region(code, pk, "RU-TVE")
+    fake_clock.advance(20)
+
+    # 2. Атака чужого RU-YAR (owner=Z, шкала [Z, Z, None]), но защитников Z в регионе НЕТ (0 игроков)
+    q_e1, _ = engine.enter_region(code, pk, "RU-YAR")
+    r_e_wrong, _ = engine.answer_question(
+        code, pk, q_e1["attempt_id"], (_correct_idx(q_e1["question"]["id"]) + 1) % 4
+    )
+    assert r_e_wrong["is_correct"] is False
+    assert r_e_wrong["scale_cells"] == [t_z, t_z, None]  # Z НЕ получил очко, шкала не изменилась!
+    fake_clock.advance(20)
+
+    # 3. Теперь защитник Z входит в RU-YAR -> начинается активная дуэль игроков K vs Z!
+    q_z1, _ = engine.enter_region(code, pz, "RU-YAR")
+
+    # Ошибка атакующего K в дуэли -> сдвиг в пользу Z ([Z, Z, None] -> [Z, Z, Z])
+    q_e2 = r_e_wrong["next_question"]
+    r_duel_k_wrong, _ = engine.answer_question(
+        code, pk, q_e2["attempt_id"], (_correct_idx(q_e2["question"]["id"]) + 1) % 4
+    )
+    assert r_duel_k_wrong["is_correct"] is False
+    assert r_duel_k_wrong["scale_cells"] == [t_z, t_z, t_z]
+
+    # Ошибка защитника Z в дуэли -> сдвиг в пользу K ([Z, Z, Z] -> [Z, Z, None])
+    r_duel_z_wrong, _ = engine.answer_question(
+        code, pz, q_z1["attempt_id"], (_correct_idx(q_z1["question"]["id"]) + 1) % 4
+    )
+    assert r_duel_z_wrong["is_correct"] is False
+    assert r_duel_z_wrong["scale_cells"] == [t_z, t_z, None]
+
+
+def test_forfeit_question_on_leave_page_respects_duel_rule_and_idempotency(
+    app, engine, fake_clock, seed_questions
+):
+    """forfeit_question засчитывает активный вопрос как неверный (дуэль / вне дуэли) и идемпотентен."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(1, 1)
+    )
+    t_k, t_z = team_ids[0], team_ids[1]
+    pk, pz = players[t_k][0], players[t_z][0]
+    tok_k = db.session.get(Player, pk).session_token
+    tok_z = db.session.get(Player, pz).session_token
+
+    # Задаём RU-YAR (сосед RU-MOS и RU-KOS) во владение Z с повреждённой шкалой [Z, Z, None]
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_yar = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-YAR").one()
+    rr_yar.owner_team_id = t_z
+    rr_yar.scale_team_id = t_z
+    rr_yar.scale_value = 2
+    db.session.commit()
+
+    ck = socketio.test_client(app)
+    cz = socketio.test_client(app)
+    ck.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_k})
+    cz.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_z})
+    ck.get_received()
+    cz.get_received()
+
+    # 1. Вне дуэли (K атакует RU-YAR один): уход со страницы -> неверный ответ, но шкала НЕ меняется!
+    q1, _ = engine.enter_region(code, pk, "RU-YAR")
+    ck.get_received()
+
+    ck.emit(
+        "forfeit_question",
+        {
+            "attempt_id": q1["attempt_id"],
+            "question_id": q1["question"]["id"],
+            "reason": "left_page",
+        },
+    )
+    evs = ck.get_received()
+    res_ev = next(e for e in evs if e["name"] == "question:result")["args"][0]
+    assert res_ev["attempt_id"] == q1["attempt_id"]
+    assert res_ev["is_correct"] is False
+    assert res_ev["forfeited"] is True
+    assert res_ev["reason"] == "left_page"
+    assert res_ev["cooldown_seconds"] == 20
+    assert res_ev["scale_cells"] == [t_z, t_z, None]  # вне дуэли шкала не изменилась
+    assert res_ev["next_question"] is not None
+    q2 = res_ev["next_question"]
+
+    total_after_first = db.session.get(Player, pk).total_answers
+
+    # 2. Повторный forfeit для того же attempt_id -> безопасно игнорируется (нет двойного штрафа)
+    dup_res = engine.forfeit_question(
+        code, pk, attempt_id=q1["attempt_id"], question_id=q1["question"]["id"]
+    )
+    assert dup_res is None
+    assert db.session.get(Player, pk).total_answers == total_after_first
+
+    # 3. Forfeit во время активного кулдауна (для нового q2) -> безопасно игнорируется
+    cd_res = engine.forfeit_question(
+        code, pk, attempt_id=q2["attempt_id"], question_id=q2["question"]["id"]
+    )
+    assert cd_res is None
+    assert db.session.get(Player, pk).total_answers == total_after_first
+
+    # 4. Завершаем кулдаун и отвечаем верно на q2 -> forfeit для уже отвеченного q2 игнорируется
+    fake_clock.advance(20)
+    r_ok, _ = engine.answer_question(code, pk, q2["attempt_id"], _correct_idx(q2["question"]["id"]))
+    assert r_ok["is_correct"] is True
+    assert r_ok["forfeited"] is False
+    assert r_ok["scale_cells"] == [t_z, None, None]  # [Z, Z, 0] -> [Z, 0, 0]
+    q3 = r_ok["next_question"]
+
+    after_answer_total = db.session.get(Player, pk).total_answers
+    already_answered = engine.forfeit_question(
+        code, pk, attempt_id=q2["attempt_id"], question_id=q2["question"]["id"]
+    )
+    assert already_answered is None
+    assert db.session.get(Player, pk).total_answers == after_answer_total
+
+    # 5. Защитник Z входит в RU-YAR -> активная дуэль! Forfeit у K сдвигает шкалу в пользу Z!
+    engine.enter_region(code, pz, "RU-YAR")
+    ck.get_received()
+
+    ck.emit(
+        "forfeit_question",
+        {
+            "attempt_id": q3["attempt_id"],
+            "question_id": q3["question"]["id"],
+            "reason": "left_page",
+        },
+    )
+    evs_duel = ck.get_received()
+    duel_res = next(e for e in evs_duel if e["name"] == "question:result")["args"][0]
+    assert duel_res["is_correct"] is False
+    assert duel_res["forfeited"] is True
+    assert duel_res["reason"] == "left_page"
+    assert duel_res["scale_cells"] == [t_z, t_z, None]  # в дуэли ошибка пошла в пользу Z!
+
+    ck.disconnect()
+    cz.disconnect()
+
+
+def test_forfeit_question_in_kaliningrad_blitz_is_idempotent(
+    app, engine, fake_clock, seed_questions
+):
+    """forfeit_question в блице «Калининград» засчитывает неверный ответ с кулдауном 10с и идемпотентен."""
+    from app.extensions import socketio
+    from app.models import Player
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(1, 1)
+    )
+    t1 = team_ids[0]
+    p1 = players[t1][0]
+    tok1 = db.session.get(Player, p1).session_token
+
+    engine.start_kaliningrad(code)
+
+    c1 = socketio.test_client(app)
+    c1.emit("room:join", {"room_code": code, "role": "player", "player_token": tok1})
+    c1.get_received()
+
+    q_kgd, _ = engine.enter_kaliningrad(code, p1)
+    c1.get_received()
+
+    c1.emit(
+        "forfeit_question",
+        {
+            "attempt_id": q_kgd["attempt_id"],
+            "question_id": q_kgd["question"]["id"],
+            "reason": "left_page",
+        },
+    )
+    evs = c1.get_received()
+    kgd_res = next(e for e in evs if e["name"] == "kaliningrad:result")["args"][0]
+    assert kgd_res["attempt_id"] == q_kgd["attempt_id"]
+    assert kgd_res["is_correct"] is False
+    assert kgd_res["forfeited"] is True
+    assert kgd_res["reason"] == "left_page"
+    assert kgd_res["cooldown_seconds"] == 10
+    assert kgd_res["own_team_score"] == 0
+    assert kgd_res["next_question"] is not None
+
+    # Повторный forfeit для того же attempt_id игнорируется
+    assert (
+        engine.forfeit_question(
+            code, p1, attempt_id=q_kgd["attempt_id"], question_id=q_kgd["question"]["id"]
+        )
+        is None
+    )
 
     c1.disconnect()
 

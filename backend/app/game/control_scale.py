@@ -96,13 +96,11 @@ def apply_scale_step(
        Сдвиг на +1 в пользу `acting_team_id` (если на шкале чужой остаток — сначала
        списывает его до 0, затем растит `acting_team_id` до `scale_length`).
     2. Ошибка или таймаут (`is_correct=False`):
-       - Если есть соперник (`opponent_team_id is not None`, т.е. дуэль 2 команд или
-         атака на занятый регион, где слот №1 закреплён за `owner_team_id`):
-         сдвиг на 1 шаг в пользу `opponent_team_id`.
-       - Если соперника нет (`opponent_team_id is None`, т.е. одиночный захват
-         нейтрального региона или одиночное восстановление владельцем своей
-         повреждённой шкалы): уменьшает собственный прогресс `acting_team_id`
-         на -1 до 0; чужой остаточный прогресс при этом не увеличивается.
+       - Если есть активный соперник в дуэли (`opponent_team_id is not None`, т.е. в регионе
+         присутствует игрок другой команды): сдвиг на 1 шаг в пользу `opponent_team_id`.
+       - Если активного соперника нет (`opponent_team_id is None`, т.е. одиночный захват
+         нейтрального региона, атака чужого региона без защитников в дуэли или одиночное
+         восстановление владельцем): шкала контроля никак не меняется (изменение = 0).
     3. Смена владельца:
        Происходит строго при достижении `new_scale_value == scale_length` новой
        командой (`new_scale_team_id != previous.owner_team_id`).
@@ -129,14 +127,9 @@ def apply_scale_step(
             scale_length,
         )
     else:
-        # Одиночный режим без соперника: ошибка/таймаут списывает только свой прогресс до 0
-        if prev.scale_team_id == acting_team_id and prev.scale_value > 0:
-            next_val = prev.scale_value - 1
-            new_scale_value = next_val
-            new_scale_team_id = acting_team_id if next_val > 0 else None
-        else:
-            new_scale_team_id = prev.scale_team_id
-            new_scale_value = prev.scale_value
+        # Вне активной дуэли с игроком соперника неверный ответ/таймаут не меняет шкалу контроля
+        new_scale_team_id = prev.scale_team_id
+        new_scale_value = prev.scale_value
 
     new_owner = prev.owner_team_id
     captured = False

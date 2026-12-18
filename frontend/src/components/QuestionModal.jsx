@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Clock, Shield, Swords, X } from "lucide-react";
+import { AlertTriangle, Clock, HelpCircle, Shield, Swords, X } from "lucide-react";
 import { buildTeamsMap, computeServerOffsetMs, getRemainingSeconds } from "../lib/format.js";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
@@ -21,14 +21,17 @@ export default function QuestionModal({
   questionPayload,
   heldQuestion = null,
   regionState = null,
+  currentTeamId = null,
   teams = [],
   scaleLength = 3,
   submitting = false,
+  forfeitPending = false,
   serverOffsetMs = null,
   cooldownUntil = null,
   cooldownDuration = null,
   cooldownReason = null,
   onCooldownEnd,
+  onOpenHelp,
   onAnswer,
   onClose,
 }) {
@@ -176,9 +179,13 @@ export default function QuestionModal({
       : Array.from({ length: scaleLength }, () => null);
 
   const isDuel = Boolean(regionState?.duel?.is_active);
+  const isOwnRegion =
+    currentTeamId != null &&
+    regionState?.owner_team_id != null &&
+    String(regionState.owner_team_id) === String(currentTeamId);
 
   const handleOptionClick = (idx) => {
-    if (isOnCooldown || submitting || selectedIndex !== null || !attemptId) return;
+    if (isOnCooldown || submitting || forfeitPending || selectedIndex !== null || !attemptId) return;
     setSelectedIndex(idx);
     if (typeof onAnswer === "function") {
       onAnswer(attemptId, idx);
@@ -235,6 +242,18 @@ export default function QuestionModal({
                 <span>{isOnCooldown ? `Пауза ${cooldownRemainingSec}с` : `${remainingSec}с`}</span>
               </div>
 
+              {typeof onOpenHelp === "function" && (
+                <button
+                  type="button"
+                  onClick={onOpenHelp}
+                  aria-label="Подсказки"
+                  title="Подсказки"
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-sky-200 transition"
+                >
+                  <HelpCircle className="w-5 h-5" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onClose}
@@ -274,27 +293,33 @@ export default function QuestionModal({
           </div>
         </div>
 
-        {/* Cooldown visual banner (no correct answer or explanation shown) */}
-        {isOnCooldown && (
+        {/* Forfeit / Cooldown visual banner (no correct answer or explanation shown) */}
+        {(forfeitPending || isOnCooldown) && (
           <div className="px-4 sm:px-6 py-3 bg-red-500/15 border-b border-red-500/35 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-sm font-bold text-red-200">
-                  {cooldownReason === "timeout"
+                  {forfeitPending || cooldownReason === "left_page"
+                    ? "Вы покинули страницу — ответ засчитан как неверный"
+                    : cooldownReason === "timeout"
                     ? "Время ответа истекло"
                     : cooldownReason === "leave"
                     ? "Штрафная пауза за выход из вопроса"
                     : "Неверный ответ — штрафная пауза"}
                 </div>
                 <div className="text-xs text-red-200/80">
-                  Следующий вопрос откроется автоматически через {cooldownRemainingSec} с.
+                  {forfeitPending && !isOnCooldown
+                    ? "Синхронизация результата с сервером..."
+                    : `Следующий вопрос откроется автоматически через ${cooldownRemainingSec} с.`}
                 </div>
               </div>
             </div>
-            <span className="font-mono font-extrabold text-lg text-red-200 tabular-nums shrink-0 px-2.5 py-1 rounded-lg bg-red-950/60 border border-red-500/40">
-              {cooldownRemainingSec}с
-            </span>
+            {isOnCooldown && (
+              <span className="font-mono font-extrabold text-lg text-red-200 tabular-nums shrink-0 px-2.5 py-1 rounded-lg bg-red-950/60 border border-red-500/40">
+                {cooldownRemainingSec}с
+              </span>
+            )}
           </div>
         )}
 
@@ -317,7 +342,9 @@ export default function QuestionModal({
                 {cooldownRemainingSec}с
               </div>
               <p className="text-sm text-slate-300 font-medium">
-                {cooldownReason === "leave"
+                {cooldownReason === "left_page"
+                  ? "Вы покинули страницу — ответ засчитан как неверный"
+                  : cooldownReason === "leave"
                   ? "Ожидайте окончания штрафной паузы за выход из вопроса"
                   : "Ожидайте окончания штрафной паузы после ошибки"}
               </p>
@@ -333,8 +360,9 @@ export default function QuestionModal({
 
               <div className="grid grid-cols-1 gap-2.5">
                 {options.map((optionText, idx) => {
-                  const isPicked = !isOnCooldown && selectedIndex === idx;
-                  const disabled = isOnCooldown || submitting || selectedIndex !== null;
+                  const isPicked = !isOnCooldown && !forfeitPending && selectedIndex === idx;
+                  const disabled =
+                    isOnCooldown || forfeitPending || submitting || selectedIndex !== null;
                   return (
                     <button
                       key={`${displayPayload.attempt_id || attemptId}-${idx}`}
@@ -348,7 +376,7 @@ export default function QuestionModal({
                       className={`w-full text-left flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-sm sm:text-base font-medium transition active:scale-[0.99] select-none ${
                         isPicked
                           ? "bg-sky-500/20 border-sky-400 text-white"
-                          : isOnCooldown
+                          : isOnCooldown || forfeitPending
                           ? "bg-slate-950/50 border-slate-800 text-slate-500 cursor-not-allowed opacity-60"
                           : "bg-slate-950/70 hover:bg-slate-800/90 border-slate-700/80 hover:border-slate-500 text-slate-100 disabled:opacity-60"
                       }`}
@@ -371,16 +399,18 @@ export default function QuestionModal({
           )}
         </div>
 
-        <div className="px-4 sm:px-6 py-3 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between text-xs text-slate-500">
-          <span>
+        <div className="px-4 sm:px-6 py-3 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
+          <span className={isOwnRegion && !isOnCooldown ? "text-emerald-400/90" : ""}>
             {isOnCooldown
               ? `Кулдаун не сбрасывается при закрытии (${cooldownRemainingSec} с)`
+              : isOwnRegion
+              ? "Выход из своего региона — без штрафа"
               : `Выход из вопроса — пауза ${cooldownTotalSeconds} с (шкала не меняется)`}
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-200 font-medium transition"
+            className="text-slate-400 hover:text-slate-200 font-medium transition shrink-0"
           >
             Выйти из региона
           </button>

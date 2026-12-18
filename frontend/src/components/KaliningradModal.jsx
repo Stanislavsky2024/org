@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Flame, Trophy, X } from "lucide-react";
+import { AlertTriangle, Flame, HelpCircle, Trophy, X } from "lucide-react";
 import CountdownTimer from "./CountdownTimer.jsx";
 import { computeServerOffsetMs, getRemainingSeconds } from "../lib/format.js";
 
@@ -33,7 +33,9 @@ export default function KaliningradModal({
   teamName = "",
   teamColor = "#F59E0B",
   submitting = false,
+  forfeitPending = false,
   onCooldownEnd,
+  onOpenHelp,
   onAnswer,
   onClose,
 }) {
@@ -172,7 +174,7 @@ export default function KaliningradModal({
   const isUrgent = blitzRemainingSec <= 10;
 
   const handleOptionClick = (idx) => {
-    if (isOnCooldown || submitting || selectedIndex !== null || !attemptId) return;
+    if (isOnCooldown || submitting || forfeitPending || selectedIndex !== null || !attemptId) return;
     setSelectedIndex(idx);
     if (typeof onAnswer === "function") {
       onAnswer(attemptId, idx);
@@ -220,6 +222,18 @@ export default function KaliningradModal({
                 }
               />
 
+              {typeof onOpenHelp === "function" && (
+                <button
+                  type="button"
+                  onClick={onOpenHelp}
+                  aria-label="Подсказки"
+                  title="Подсказки"
+                  className="p-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-sky-300 hover:text-sky-200 transition"
+                >
+                  <HelpCircle className="w-5 h-5" />
+                </button>
+              )}
+
               {typeof onClose === "function" && (
                 <button
                   type="button"
@@ -261,25 +275,31 @@ export default function KaliningradModal({
           </div>
         </div>
 
-        {/* Cooldown visual banner (no correct answer or explanation shown) */}
-        {isOnCooldown && (
+        {/* Forfeit / Cooldown visual banner (no correct answer or explanation shown) */}
+        {(forfeitPending || isOnCooldown) && (
           <div className="px-4 sm:px-6 py-3 bg-red-500/15 border-b border-red-500/35 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-sm font-bold text-red-200">
-                  {cooldownReason === "timeout"
+                  {forfeitPending || cooldownReason === "left_page"
+                    ? "Вы покинули страницу — ответ засчитан как неверный"
+                    : cooldownReason === "timeout"
                     ? "Время ответа истекло"
                     : "Неверный ответ — штрафная пауза"}
                 </div>
                 <div className="text-xs text-red-200/80">
-                  Следующий вопрос откроется через {cooldownRemainingSec} с.
+                  {forfeitPending && !isOnCooldown
+                    ? "Синхронизация результата с сервером..."
+                    : `Следующий вопрос откроется через ${cooldownRemainingSec} с.`}
                 </div>
               </div>
             </div>
-            <span className="font-mono font-extrabold text-lg text-red-200 tabular-nums shrink-0 px-2.5 py-1 rounded-lg bg-red-950/60 border border-red-500/40">
-              {cooldownRemainingSec}с
-            </span>
+            {isOnCooldown && (
+              <span className="font-mono font-extrabold text-lg text-red-200 tabular-nums shrink-0 px-2.5 py-1 rounded-lg bg-red-950/60 border border-red-500/40">
+                {cooldownRemainingSec}с
+              </span>
+            )}
           </div>
         )}
 
@@ -302,7 +322,9 @@ export default function KaliningradModal({
                 {cooldownRemainingSec}с
               </div>
               <p className="text-sm text-slate-300 font-medium">
-                Ожидайте окончания штрафной паузы после ошибки
+                {cooldownReason === "left_page"
+                  ? "Вы покинули страницу — ответ засчитан как неверный"
+                  : "Ожидайте окончания штрафной паузы после ошибки"}
               </p>
               <p className="text-xs text-slate-500">
                 Следующий вопрос блица появится автоматически.
@@ -320,8 +342,9 @@ export default function KaliningradModal({
 
               <div className="grid grid-cols-1 gap-2.5">
                 {options.map((optionText, idx) => {
-                  const isPicked = !isOnCooldown && selectedIndex === idx;
-                  const disabled = isOnCooldown || submitting || selectedIndex !== null;
+                  const isPicked = !isOnCooldown && !forfeitPending && selectedIndex === idx;
+                  const disabled =
+                    isOnCooldown || forfeitPending || submitting || selectedIndex !== null;
                   return (
                     <button
                       key={`${displayPayload?.attempt_id || attemptId}-${idx}`}
@@ -335,7 +358,7 @@ export default function KaliningradModal({
                       className={`w-full text-left flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-sm sm:text-base font-medium transition active:scale-[0.99] select-none ${
                         isPicked
                           ? "bg-amber-500/20 border-amber-400 text-white"
-                          : isOnCooldown
+                          : isOnCooldown || forfeitPending
                           ? "bg-slate-950/50 border-slate-800 text-slate-500 cursor-not-allowed opacity-60"
                           : "bg-slate-950/70 hover:bg-slate-800/90 border-slate-700/80 hover:border-amber-400/50 text-slate-100 disabled:opacity-60"
                       }`}

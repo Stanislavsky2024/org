@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserX,
   Users,
 } from "lucide-react";
 import {
@@ -26,6 +27,7 @@ import {
   getAdminRoom,
   getAdminRooms,
   getStoredAdminToken,
+  kickAdminPlayer,
   setStoredAdminToken,
   startGame,
   startKaliningrad,
@@ -84,6 +86,7 @@ export default function AdminPage() {
   const [actionBusy, setActionBusy] = useState("");
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmKickPlayerId, setConfirmKickPlayerId] = useState(null);
   const [bannerError, setBannerError] = useState("");
   const [bannerSuccess, setBannerSuccess] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
@@ -170,6 +173,7 @@ export default function AdminPage() {
     }
     setConfirmFinish(false);
     setConfirmDelete(false);
+    setConfirmKickPlayerId(null);
     loadSelectedRoom(selectedCode, adminToken);
   }, [adminToken, selectedCode, loadSelectedRoom]);
 
@@ -431,6 +435,30 @@ export default function AdminPage() {
         handleLogout();
       } else {
         setBannerError(err?.message || "Не удалось удалить комнату");
+      }
+    } finally {
+      setActionBusy("");
+    }
+  };
+
+  const handleKickPlayer = async (playerObj) => {
+    if (!selectedCode || !adminToken || !playerObj?.id) return;
+    setBannerError("");
+    setBannerSuccess("");
+    setActionBusy(`kick-${playerObj.id}`);
+    try {
+      const res = await kickAdminPlayer(adminToken, selectedCode, playerObj.id);
+      if (res?.room) {
+        setRoomSnapshot(res.room);
+        syncServerTime(res.room.server_time);
+      }
+      setConfirmKickPlayerId(null);
+      setBannerSuccess(`Игрок ${playerObj.first_name} ${playerObj.last_name} исключён из комнаты.`);
+    } catch (err) {
+      if (err?.status === 401 || err?.code === "UNAUTHORIZED") {
+        handleLogout();
+      } else {
+        setBannerError(err?.message || "Не удалось исключить игрока");
       }
     } finally {
       setActionBusy("");
@@ -1100,16 +1128,53 @@ export default function AdminPage() {
 
                         {team.players?.length > 0 ? (
                           <div className="mt-2 flex flex-wrap gap-1.5">
-                            {team.players.map((p) => (
-                              <span
-                                key={p.id}
-                                title="Правильных ответов"
-                                className="text-xs bg-slate-900 border border-slate-800 rounded-lg px-2 py-0.5 text-slate-300"
-                              >
-                                {p.first_name} {p.last_name}
-                                {p.correct_answers > 0 ? ` (${p.correct_answers} верн.)` : ""}
-                              </span>
-                            ))}
+                            {team.players.map((p) => {
+                              const isConfirming = confirmKickPlayerId === p.id;
+                              const isKicking = actionBusy === `kick-${p.id}`;
+                              return (
+                                <span
+                                  key={p.id}
+                                  title="Правильных ответов"
+                                  className="inline-flex items-center gap-1.5 text-xs bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-slate-300"
+                                >
+                                  <span>
+                                    {p.first_name} {p.last_name}
+                                    {p.correct_answers > 0 ? ` (${p.correct_answers} верн.)` : ""}
+                                  </span>
+                                  {!isConfirming ? (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(actionBusy)}
+                                      onClick={() => setConfirmKickPlayerId(p.id)}
+                                      title="Кикнуть игрока"
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-[10px] font-semibold text-red-300 disabled:opacity-50 transition"
+                                    >
+                                      <UserX className="w-3 h-3" />
+                                      <span>Кикнуть</span>
+                                    </button>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(actionBusy)}
+                                        onClick={() => handleKickPlayer(p)}
+                                        className="px-1.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white transition"
+                                      >
+                                        {isKicking ? "..." : "Да"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(actionBusy)}
+                                        onClick={() => setConfirmKickPlayerId(null)}
+                                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition"
+                                      >
+                                        Нет
+                                      </button>
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })}
                           </div>
                         ) : (
                           <p className="mt-2 text-xs text-slate-500">Нет участников</p>
@@ -1117,6 +1182,61 @@ export default function AdminPage() {
                       </div>
                     ))}
                   </div>
+
+                  {roomSnapshot.unassigned_players?.length > 0 && (
+                    <div className="mt-4 pt-4 border-t border-slate-800">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                        Без команды ({roomSnapshot.unassigned_players.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {roomSnapshot.unassigned_players.map((p) => {
+                          const isConfirming = confirmKickPlayerId === p.id;
+                          const isKicking = actionBusy === `kick-${p.id}`;
+                          return (
+                            <span
+                              key={p.id}
+                              className="inline-flex items-center gap-1.5 text-xs bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-slate-300"
+                            >
+                              <span>
+                                {p.first_name} {p.last_name}
+                              </span>
+                              {!isConfirming ? (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(actionBusy)}
+                                  onClick={() => setConfirmKickPlayerId(p.id)}
+                                  title="Кикнуть игрока"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-500/10 hover:bg-red-500/25 border border-red-500/30 text-[10px] font-semibold text-red-300 disabled:opacity-50 transition"
+                                >
+                                  <UserX className="w-3 h-3" />
+                                  <span>Кикнуть</span>
+                                </button>
+                              ) : (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(actionBusy)}
+                                    onClick={() => handleKickPlayer(p)}
+                                    className="px-1.5 py-0.5 rounded bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white transition"
+                                  >
+                                    {isKicking ? "..." : "Да"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(actionBusy)}
+                                    onClick={() => setConfirmKickPlayerId(null)}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 transition"
+                                  >
+                                    Нет
+                                  </button>
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </section>
               </>
             )}

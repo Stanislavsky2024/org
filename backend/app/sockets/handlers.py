@@ -194,6 +194,27 @@ def register_socket_handlers(sio: SocketIO) -> None:
         except GameError as err:
             _emit_error(err.code, err.message)
 
+    @sio.on("forfeit_question")
+    def on_forfeit_question(data=None):
+        try:
+            payload = data if isinstance(data, dict) else {}
+            engine = get_game_engine(current_app)
+            session = _require_player_session(engine)
+            raw_qid = payload.get("question_id")
+            qid = raw_qid if isinstance(raw_qid, int) and not isinstance(raw_qid, bool) else None
+            raw_aid = payload.get("attempt_id")
+            aid = raw_aid if isinstance(raw_aid, str) and raw_aid.strip() else None
+            engine.forfeit_question(
+                session.room_code,
+                session.player_id,
+                attempt_id=aid,
+                question_id=qid,
+                reason=str(payload.get("reason") or "left_page"),
+                preferred_sid=request.sid,
+            )
+        except GameError as err:
+            _emit_error(err.code, err.message)
+
     @sio.on("disconnect")
     def on_disconnect():
         engine = get_game_engine(current_app)

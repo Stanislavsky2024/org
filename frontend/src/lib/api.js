@@ -206,6 +206,14 @@ export function deleteAdminRoom(adminToken, code, options = {}) {
   });
 }
 
+export function kickAdminPlayer(adminToken, code, playerId, options = {}) {
+  return apiRequest(`/admin/rooms/${encodeCode(code)}/players/${encodeURIComponent(playerId)}/kick`, {
+    ...options,
+    method: "POST",
+    adminToken,
+  });
+}
+
 export function startSelection(adminToken, code, options = {}) {
   return apiRequest(`/admin/rooms/${encodeCode(code)}/start-selection`, {
     ...options,
@@ -250,6 +258,7 @@ export const api = {
   createAdminRoom,
   getAdminRoom,
   deleteAdminRoom,
+  kickAdminPlayer,
   startSelection,
   startGame,
   startKaliningrad,

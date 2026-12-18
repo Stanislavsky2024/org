@@ -28,10 +28,8 @@ def test_solo_capture_neutral_region_and_mistakes():
     assert tr.current == ScaleState(None, 1, 2)
     assert build_scale_cells(tr.current.scale_team_id, tr.current.scale_value, L) == [1, 1, None]
 
+    # Ошибка вне дуэли НЕ меняет шкалу (2 -> 2)
     tr = apply_scale_step(tr.current, L, acting_team_id=1, is_correct=False)
-    assert tr.current == ScaleState(None, 1, 1)
-
-    tr = apply_scale_step(tr.current, L, acting_team_id=1, is_correct=True)
     assert tr.current == ScaleState(None, 1, 2)
 
     tr = apply_scale_step(tr.current, L, acting_team_id=1, is_correct=True)
@@ -71,15 +69,13 @@ def test_solo_owner_restoration_of_damaged_scale():
     state = ScaleState(owner_team_id=1, scale_team_id=1, scale_value=1)
     assert is_scale_damaged(state, L) is True
 
-    # Ошибка владельца в одиночку уменьшает до 0, владелец сохраняется
+    # Ошибка владельца в одиночку (вне дуэли) не меняет шкалу (1 -> 1), владелец сохраняется
     tr = apply_scale_step(state, L, acting_team_id=1, is_correct=False, opponent_team_id=None)
-    assert tr.current == ScaleState(1, None, 0)
+    assert tr.current == ScaleState(1, 1, 1)
     assert not tr.captured
     assert not tr.restored_full
 
-    # Восстановление 0 -> 1 -> 2 -> 3
-    tr = apply_scale_step(tr.current, L, acting_team_id=1, is_correct=True)
-    assert tr.current == ScaleState(1, 1, 1)
+    # Восстановление 1 -> 2 -> 3
     tr = apply_scale_step(tr.current, L, acting_team_id=1, is_correct=True)
     assert tr.current == ScaleState(1, 1, 2)
     assert not tr.restored_full
