@@ -20,8 +20,8 @@ const TRICOLOR_Y2_PCT = `${((TRICOLOR_Y2 / MAP_HEIGHT) * 100).toFixed(2)}%`;
 const TRICOLOR_WAVE_SPAN_MS = 1850;
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 5;
-const DRAG_THRESHOLD_PX = 5;
+const MAX_ZOOM = 6;
+const DRAG_THRESHOLD_PX = 8;
 
 const ALL_REGIONS = Object.values(russiaMapData.regions || {});
 const MIN_CENTROID_X = Math.min(...ALL_REGIONS.map((r) => r.centroid?.[0] ?? 0));
@@ -66,22 +66,32 @@ export default function RussiaMap({
   className = "",
 }) {
   const containerRef = useRef(null);
+  const viewportRef = useRef(null);
   const svgRef = useRef(null);
   const svgUid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const tricolorGradId = `tricolor-grad-${svgUid}`;
   const tricolorClipId = `tricolor-clip-${svgUid}`;
   const tricolorShimmerId = `tricolor-shimmer-${svgUid}`;
 
-  const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 });
+  // GPU-трансформация хранится в ref для 60 FPS без перерисовок React на каждый кадр жеста
+  const transformRef = useRef({ scale: 1, x: 0, y: 0 });
+  const rafIdRef = useRef(null);
+  const [uiScale, setUiScale] = useState(1);
   const [isDragging, setIsDragging] = useState(false);
-  const dragStateRef = useRef({
-    active: false,
-    pointerId: null,
+
+  // Активные указатели (Pointer Events: мышь, 1 палец pan, 2 пальца pinch-to-zoom)
+  const activePointersRef = useRef(new Map());
+  const gestureRef = useRef({
+    mode: "none", // "none" | "pan" | "pinch"
     startX: 0,
     startY: 0,
-    origX: 0,
-    origY: 0,
-    moved: false,
+    lastX: 0,
+    lastY: 0,
+    lastMidX: 0,
+    lastMidY: 0,
+    lastDist: 0,
+    suppressClick: false,
+    suppressClickUntil: 0,
   });
 
   const [hoveredId, setHoveredId] = useState(null);
@@ -147,41 +157,86 @@ export default function RussiaMap({
   const isSelectionPhase =
     mode === "selection" || room?.status === "starting_selection";
 
-  // Ограничение смещения карты при панорамировании
+  // Ограничение смещения карты в пикселях контейнера (origin 0 0), чтобы карту нельзя было увести за экран
   const clampTranslation = useCallback((x, y, scale) => {
-    if (scale <= 1) return { x: 0, y: 0 };
-    const maxOffsetX = ((scale - 1) * MAP_WIDTH) / 2 + 120;
-    const maxOffsetY = ((scale - 1) * MAP_HEIGHT) / 2 + 80;
+    if (scale <= MIN_ZOOM) return { x: 0, y: 0 };
+    const rect = containerRef.current?.getBoundingClientRect();
+    const w = rect?.width || 800;
+    const h = rect?.height || 500;
+    const marginX = Math.min(48, w * 0.1);
+    const marginY = Math.min(48, h * 0.1);
+    const minX = w * (1 - scale) - marginX;
+    const maxX = marginX;
+    const minY = h * (1 - scale) - marginY;
+    const maxY = marginY;
     return {
-      x: clamp(x, -maxOffsetX, maxOffsetX),
-      y: clamp(y, -maxOffsetY, maxOffsetY),
+      x: clamp(x, minX, maxX),
+      y: clamp(y, minY, maxY),
     };
   }, []);
 
-  const zoomBy = useCallback(
-    (factor, anchorSvgX = MAP_WIDTH / 2, anchorSvgY = MAP_HEIGHT / 2) => {
-      setTransform((prev) => {
-        const nextScale = clamp(prev.scale * factor, MIN_ZOOM, MAX_ZOOM);
-        if (nextScale === prev.scale) return prev;
-        if (nextScale === 1) return { scale: 1, x: 0, y: 0 };
+  // Применяем GPU-трансформацию translate3d + scale через requestAnimationFrame
+  const applyTransformNow = useCallback(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const { x, y, scale } = transformRef.current;
+    vp.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+  }, []);
 
+  const scheduleTransformRender = useCallback(() => {
+    if (rafIdRef.current != null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      applyTransformNow();
+    });
+  }, [applyTransformNow]);
+
+  useEffect(() => {
+    applyTransformNow();
+    return () => {
+      if (rafIdRef.current != null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [applyTransformNow]);
+
+  // Масштабирование относительно произвольной точки (fx, fy) в пикселях контейнера
+  const zoomBy = useCallback(
+    (factor, anchorClientX = null, anchorClientY = null) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      const w = rect?.width || 800;
+      const h = rect?.height || 500;
+      const fx = anchorClientX != null ? anchorClientX : w / 2;
+      const fy = anchorClientY != null ? anchorClientY : h / 2;
+
+      const prev = transformRef.current;
+      const nextScale = clamp(prev.scale * factor, MIN_ZOOM, MAX_ZOOM);
+      if (Math.abs(nextScale - prev.scale) < 0.0001) return;
+
+      if (nextScale <= MIN_ZOOM) {
+        transformRef.current = { scale: MIN_ZOOM, x: 0, y: 0 };
+      } else {
         const ratio = nextScale / prev.scale;
-        const dx = anchorSvgX - MAP_WIDTH / 2;
-        const dy = anchorSvgY - MAP_HEIGHT / 2;
-        const rawX = prev.x * ratio + dx * (1 - ratio);
-        const rawY = prev.y * ratio + dy * (1 - ratio);
+        const rawX = fx - (fx - prev.x) * ratio;
+        const rawY = fy - (fy - prev.y) * ratio;
         const clamped = clampTranslation(rawX, rawY, nextScale);
-        return { scale: nextScale, x: clamped.x, y: clamped.y };
-      });
+        transformRef.current = { scale: nextScale, x: clamped.x, y: clamped.y };
+      }
+      scheduleTransformRender();
+      setUiScale(transformRef.current.scale);
     },
-    [clampTranslation]
+    [clampTranslation, scheduleTransformRender]
   );
 
   const resetZoom = useCallback(() => {
-    setTransform({ scale: 1, x: 0, y: 0 });
-  }, []);
+    transformRef.current = { scale: MIN_ZOOM, x: 0, y: 0 };
+    scheduleTransformRender();
+    setUiScale(MIN_ZOOM);
+  }, [scheduleTransformRender]);
 
-  // Непассивный обработчик колеса мыши для плавного зума к курсору
+  // Изоляция жестов контейнера: колесо мыши (ПК), gesturestart/gesturechange (iOS Safari),
+  // и непассивный touchmove (предотвращает скролл страницы и pull-to-refresh на iOS/Android)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return undefined;
@@ -191,35 +246,192 @@ export default function RussiaMap({
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
-      const relX = (e.clientX - rect.left) / rect.width;
-      const relY = (e.clientY - rect.top) / rect.height;
-      const anchorX = relX * MAP_WIDTH;
-      const anchorY = relY * MAP_HEIGHT;
-
+      const fx = e.clientX - rect.left;
+      const fy = e.clientY - rect.top;
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      zoomBy(factor, anchorX, anchorY);
+      zoomBy(factor, fx, fy);
+    };
+
+    const preventSafariGesture = (e) => {
+      e.preventDefault();
+    };
+
+    const handleTouchMove = (e) => {
+      if (e.target?.closest?.("[data-map-control='true']")) return;
+      e.preventDefault();
     };
 
     el.addEventListener("wheel", handleWheel, { passive: false });
-    return () => el.removeEventListener("wheel", handleWheel);
+    el.addEventListener("gesturestart", preventSafariGesture, { passive: false });
+    el.addEventListener("gesturechange", preventSafariGesture, { passive: false });
+    el.addEventListener("gestureend", preventSafariGesture, { passive: false });
+    el.addEventListener("touchmove", handleTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+      el.removeEventListener("gesturestart", preventSafariGesture);
+      el.removeEventListener("gesturechange", preventSafariGesture);
+      el.removeEventListener("gestureend", preventSafariGesture);
+      el.removeEventListener("touchmove", handleTouchMove);
+    };
   }, [zoomBy]);
 
+  // Глобальные обработчики window для плавного pan/pinch без потери фокуса и без перехвата click у SVG <path>
+  useEffect(() => {
+    const handleWindowPointerMove = (e) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(e.pointerId)) return;
+
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const gesture = gestureRef.current;
+
+      if (pointers.size >= 2) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+        const iter = pointers.values();
+        const p1 = iter.next().value;
+        const p2 = iter.next().value;
+        const midX = (p1.x + p2.x) / 2 - rect.left;
+        const midY = (p1.y + p2.y) / 2 - rect.top;
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+
+        if (gesture.mode !== "pinch" || gesture.lastDist <= 0) {
+          gesture.mode = "pinch";
+          gesture.lastMidX = midX;
+          gesture.lastMidY = midY;
+          gesture.lastDist = Math.max(dist, 1);
+          gesture.suppressClick = true;
+          setIsDragging(true);
+          return;
+        }
+
+        const prev = transformRef.current;
+        const factor = dist / Math.max(gesture.lastDist, 1);
+        const nextScale = clamp(prev.scale * factor, MIN_ZOOM, MAX_ZOOM);
+        const ratio = nextScale / prev.scale;
+
+        // Одновременный зум относительно точки между пальцами + сдвиг (pan) за средней точкой
+        const rawX = midX - (gesture.lastMidX - prev.x) * ratio;
+        const rawY = midY - (gesture.lastMidY - prev.y) * ratio;
+        const clamped =
+          nextScale <= MIN_ZOOM
+            ? { x: 0, y: 0 }
+            : clampTranslation(rawX, rawY, nextScale);
+
+        transformRef.current = { scale: nextScale, x: clamped.x, y: clamped.y };
+        gesture.lastMidX = midX;
+        gesture.lastMidY = midY;
+        gesture.lastDist = Math.max(dist, 1);
+        gesture.suppressClick = true;
+        scheduleTransformRender();
+        return;
+      }
+
+      if (pointers.size === 1 && gesture.mode === "pan") {
+        const movedDist = Math.hypot(
+          e.clientX - gesture.startX,
+          e.clientY - gesture.startY
+        );
+        if (!gesture.suppressClick && movedDist >= DRAG_THRESHOLD_PX) {
+          gesture.suppressClick = true;
+          setIsDragging(true);
+        }
+
+        if (gesture.suppressClick) {
+          const dx = e.clientX - gesture.lastX;
+          const dy = e.clientY - gesture.lastY;
+          gesture.lastX = e.clientX;
+          gesture.lastY = e.clientY;
+
+          const prev = transformRef.current;
+          if (prev.scale > MIN_ZOOM) {
+            const clamped = clampTranslation(prev.x + dx, prev.y + dy, prev.scale);
+            transformRef.current = { ...prev, x: clamped.x, y: clamped.y };
+            scheduleTransformRender();
+          }
+        }
+      }
+    };
+
+    const handleWindowPointerEnd = (e) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(e.pointerId)) return;
+
+      pointers.delete(e.pointerId);
+      const gesture = gestureRef.current;
+
+      if (pointers.size === 1) {
+        // Плавный переход 2 -> 1 палец: пересчитываем опорную точку для оставшегося пальца без рывка
+        const remaining = pointers.values().next().value;
+        gesture.mode = "pan";
+        gesture.startX = remaining.x;
+        gesture.startY = remaining.y;
+        gesture.lastX = remaining.x;
+        gesture.lastY = remaining.y;
+        gesture.lastDist = 0;
+        gesture.suppressClick = true;
+        return;
+      }
+
+      if (pointers.size === 0) {
+        if (gesture.suppressClick) {
+          gesture.suppressClickUntil = Date.now() + 260;
+        }
+        gesture.mode = "none";
+        gesture.lastDist = 0;
+        setIsDragging(false);
+        setUiScale(transformRef.current.scale);
+      }
+    };
+
+    window.addEventListener("pointermove", handleWindowPointerMove, { passive: true });
+    window.addEventListener("pointerup", handleWindowPointerEnd);
+    window.addEventListener("pointercancel", handleWindowPointerEnd);
+    return () => {
+      window.removeEventListener("pointermove", handleWindowPointerMove);
+      window.removeEventListener("pointerup", handleWindowPointerEnd);
+      window.removeEventListener("pointercancel", handleWindowPointerEnd);
+    };
+  }, [clampTranslation, scheduleTransformRender]);
+
   const handlePointerDown = (e) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     if (e.target?.closest?.("[data-map-control='true']")) return;
 
-    dragStateRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: transform.x,
-      origY: transform.y,
-      moved: false,
-    };
+    const pointers = activePointersRef.current;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const gesture = gestureRef.current;
+
+    if (e.pointerType !== "mouse") {
+      setHoveredId(null);
+    }
+
+    if (pointers.size === 1) {
+      gesture.mode = "pan";
+      gesture.startX = e.clientX;
+      gesture.startY = e.clientY;
+      gesture.lastX = e.clientX;
+      gesture.lastY = e.clientY;
+      gesture.lastDist = 0;
+      gesture.suppressClick = false;
+    } else if (pointers.size >= 2) {
+      // Переход 1 -> 2 пальца: сразу фиксируем midpoint и distance без скачка
+      const rect = containerRef.current?.getBoundingClientRect();
+      const iter = pointers.values();
+      const p1 = iter.next().value;
+      const p2 = iter.next().value;
+      gesture.mode = "pinch";
+      gesture.lastMidX = (p1.x + p2.x) / 2 - (rect?.left || 0);
+      gesture.lastMidY = (p1.y + p2.y) / 2 - (rect?.top || 0);
+      gesture.lastDist = Math.max(Math.hypot(p2.x - p1.x, p2.y - p1.y), 1);
+      gesture.suppressClick = true;
+      setIsDragging(true);
+    }
   };
 
-  const handlePointerMove = (e) => {
+  const handleContainerPointerMove = (e) => {
+    if (e.pointerType !== "mouse") return;
     const rect = containerRef.current?.getBoundingClientRect();
     if (rect) {
       setTooltipPos({
@@ -227,41 +439,15 @@ export default function RussiaMap({
         y: e.clientY - rect.top,
       });
     }
-
-    const drag = dragStateRef.current;
-    if (!drag.active || drag.pointerId !== e.pointerId) return;
-
-    const dxScreen = e.clientX - drag.startX;
-    const dyScreen = e.clientY - drag.startY;
-
-    if (!drag.moved && Math.hypot(dxScreen, dyScreen) >= DRAG_THRESHOLD_PX) {
-      drag.moved = true;
-      setIsDragging(true);
-    }
-
-    if (drag.moved && rect && rect.width > 0 && rect.height > 0) {
-      const svgScaleX = MAP_WIDTH / rect.width;
-      const svgScaleY = MAP_HEIGHT / rect.height;
-      const scaleFactor = Math.max(svgScaleX, svgScaleY);
-
-      setTransform((prev) => {
-        const clamped = clampTranslation(
-          drag.origX + dxScreen * scaleFactor,
-          drag.origY + dyScreen * scaleFactor,
-          prev.scale
-        );
-        return { ...prev, x: clamped.x, y: clamped.y };
-      });
-    }
-  };
-
-  const handlePointerUp = () => {
-    dragStateRef.current.active = false;
-    setIsDragging(false);
   };
 
   const handleRegionClickInternal = (regionId) => {
-    if (dragStateRef.current.moved) return;
+    if (
+      gestureRef.current.suppressClick ||
+      Date.now() < gestureRef.current.suppressClickUntil
+    ) {
+      return;
+    }
     if (typeof onRegionClick !== "function") return;
     if (selectableSet && !selectableSet.has(regionId)) return;
     onRegionClick(regionId, metaLookup[regionId] || russiaMapData.regions[regionId]);
@@ -281,30 +467,36 @@ export default function RussiaMap({
   const flipLeft = tooltipPos.x > containerW - 250;
   const flipUp = tooltipPos.y > containerH - 160;
 
-  // Матрица трансформации SVG-группы относительно центра карты
-  const cx = MAP_WIDTH / 2;
-  const cy = MAP_HEIGHT / 2;
-  const groupTransform = `translate(${cx + transform.x} ${cy + transform.y}) scale(${transform.scale}) translate(${-cx} ${-cy})`;
-  const invScale = 1 / Math.sqrt(transform.scale);
+  const invScale = 1 / Math.sqrt(uiScale);
+  const isAtMinZoom = uiScale <= MIN_ZOOM + 0.01;
+  const isAtMaxZoom = uiScale >= MAX_ZOOM - 0.01;
 
   return (
     <div
       ref={containerRef}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerMove={handleContainerPointerMove}
       onPointerLeave={() => {
         setHoveredId(null);
-        handlePointerUp();
       }}
       onDoubleClick={(e) => {
-        if (e.target === svgRef.current || e.target === containerRef.current) {
+        if (
+          e.target === svgRef.current ||
+          e.target === viewportRef.current ||
+          e.target === containerRef.current
+        ) {
           resetZoom();
         }
       }}
+      style={{
+        touchAction: "none",
+        overscrollBehavior: "none",
+        userSelect: "none",
+        WebkitUserSelect: "none",
+        WebkitTouchCallout: "none",
+      }}
       className={`relative w-full h-full overflow-hidden select-none rounded-2xl bg-slate-950/90 border border-slate-800/90 ${
-        isDragging ? "cursor-grabbing" : transform.scale > 1 ? "cursor-grab" : "cursor-default"
+        isDragging ? "cursor-grabbing" : uiScale > MIN_ZOOM ? "cursor-grab" : "cursor-default"
       } ${className}`}
     >
       {/* Фоновая радиальная подсветка */}
@@ -316,14 +508,20 @@ export default function RussiaMap({
         }}
       />
 
-      <svg
-        ref={svgRef}
-        viewBox={MAP_VIEWBOX}
-        className="w-full h-full block"
-        preserveAspectRatio="xMidYMid meet"
-        role="img"
-        aria-label="Интерактивная карта субъектов Российской Федерации"
+      {/* GPU-ускоренный слой трансформации (translate3d + scale без лишних перерисовок React) */}
+      <div
+        ref={viewportRef}
+        className="w-full h-full will-change-transform"
+        style={{ transformOrigin: "0 0" }}
       >
+        <svg
+          ref={svgRef}
+          viewBox={MAP_VIEWBOX}
+          className="w-full h-full block"
+          preserveAspectRatio="xMidYMid meet"
+          role="img"
+          aria-label="Интерактивная карта субъектов Российской Федерации"
+        >
         <defs>
           <filter id="region-glow" x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation="2.5" result="blur" />
@@ -374,7 +572,7 @@ export default function RussiaMap({
           )}
         </defs>
 
-        <g transform={groupTransform}>
+        <g>
           {/* Слой 1: полигоны всех 82 субъектов РФ */}
           {ALL_REGIONS.map((region) => {
             const state = roomRegions[region.id] || null;
@@ -475,10 +673,14 @@ export default function RussiaMap({
             return (
               <g
                 key={region.id}
-                onMouseEnter={() => setHoveredId(region.id)}
-                onMouseLeave={() =>
-                  setHoveredId((prev) => (prev === region.id ? null : prev))
-                }
+                onPointerEnter={(e) => {
+                  if (e.pointerType === "mouse") setHoveredId(region.id);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === "mouse") {
+                    setHoveredId((prev) => (prev === region.id ? null : prev));
+                  }
+                }}
                 onClick={() => handleRegionClickInternal(region.id)}
                 className={clickable ? "cursor-pointer" : "cursor-default"}
               >
@@ -490,7 +692,7 @@ export default function RussiaMap({
                     fillOpacity={fillOpacity}
                     stroke={stroke}
                     strokeOpacity={strokeOpacity}
-                    strokeWidth={strokeWidth / Math.sqrt(transform.scale)}
+                    strokeWidth={strokeWidth / Math.sqrt(uiScale)}
                     strokeLinejoin="round"
                     strokeDasharray={strokeDasharray}
                     filter={
@@ -532,7 +734,7 @@ export default function RussiaMap({
                         d={d}
                         fill={`url(#${tricolorGradId})`}
                         stroke="rgba(255, 255, 255, 0.14)"
-                        strokeWidth={0.45 / Math.sqrt(transform.scale)}
+                        strokeWidth={0.45 / Math.sqrt(uiScale)}
                         strokeLinejoin="round"
                       />
                     ))}
@@ -730,7 +932,8 @@ export default function RussiaMap({
               );
             })}
         </g>
-      </svg>
+        </svg>
+      </div>
 
       {/* Кнопки масштабирования (скрываются в режиме проектора) */}
       {mode !== "projector" && (
@@ -740,25 +943,31 @@ export default function RussiaMap({
         >
           <button
             type="button"
-            onClick={() => zoomBy(1.3)}
+            disabled={isAtMaxZoom}
+            onClick={() => zoomBy(1.35)}
             title="Приблизить"
-            className="p-1.5 rounded-lg text-slate-200 hover:bg-slate-800 transition-colors"
+            aria-label="Приблизить карту"
+            className="p-2 sm:p-1.5 rounded-lg text-slate-200 hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           >
             <Plus className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={() => zoomBy(1 / 1.3)}
+            disabled={isAtMinZoom}
+            onClick={() => zoomBy(1 / 1.35)}
             title="Отдалить"
-            className="p-1.5 rounded-lg text-slate-200 hover:bg-slate-800 transition-colors"
+            aria-label="Отдалить карту"
+            className="p-2 sm:p-1.5 rounded-lg text-slate-200 hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           >
             <Minus className="w-4 h-4" />
           </button>
           <button
             type="button"
+            disabled={isAtMinZoom}
             onClick={resetZoom}
             title="Сбросить масштаб"
-            className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 transition-colors"
+            aria-label="Сбросить масштаб карты"
+            className="p-2 sm:p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
