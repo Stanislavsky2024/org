@@ -1803,6 +1803,7 @@ class GameEngine:
         event_obj: GameEvent | None = None
 
         other_notifications: list[tuple[int, dict]] = []
+        access_lost_notifications: list[tuple[int, dict]] = []
         extra_region_updates: list[dict] = []
 
         if transition.captured and transition.captured_by_team_id is not None:
@@ -1869,12 +1870,20 @@ class GameEngine:
                             f"Команда «{prev_team.name}» потеряла все регионы и выбыла из игры!",
                             {"team_id": prev_team.id},
                         )
-                        # Освобождаем все слоты выбывшей команды в других регионах
+                        # Освобождаем все слоты выбывшей команды и сбрасываем её прогресс захвата
                         elim_notifs, elim_updates = self._clear_eliminated_team_slots_unlocked(
                             room, runtime, prev_team.id
                         )
                         other_notifications.extend(elim_notifs)
                         extra_region_updates.extend(elim_updates)
+
+            # Проверяем всех атакующих игроков: если после смены владельца у их команды
+            # не осталось ни одного граничащего региона, выводим их на карту без штрафа
+            border_notifs, border_updates = self._evict_borderless_attackers_unlocked(
+                room, runtime, now
+            )
+            access_lost_notifications.extend(border_notifs)
+            extra_region_updates.extend(border_updates)
 
         elif (
             transition.restored_full
@@ -1972,6 +1981,8 @@ class GameEngine:
         )
         for other_pid, payload in other_notifications:
             self._emit_to_player(runtime, other_pid, "question:result", payload)
+        for lost_pid, payload in access_lost_notifications:
+            self._emit_to_player(runtime, lost_pid, "region_access_lost", payload)
         self._emit_to_room(room.code, "region:updated", region_payload)
         for upd in extra_region_updates:
             self._emit_to_room(room.code, "region:updated", upd)
@@ -1987,6 +1998,20 @@ class GameEngine:
         notifications: list[tuple[int, dict]] = []
         region_updates: list[dict] = []
         affected_regions: set[str] = set()
+
+        # Сбрасываем прогресс захвата выбывшей команды в 0 на всех регионах, где она
+        # успела перевести шкалу в свой цвет (нейтральных и чужих).
+        # Регионы, где шкала осталась в цвете защитников (scale_team_id != eliminated_team_id),
+        # остаются без изменений.
+        eliminated_scale_regions = (
+            db.session.query(RoomRegion)
+            .filter_by(room_id=room.id, scale_team_id=eliminated_team_id)
+            .all()
+        )
+        for rr in eliminated_scale_regions:
+            rr.scale_team_id = None
+            rr.scale_value = 0
+            affected_regions.add(rr.region_id)
 
         for rid, battle in list(runtime.region_battles.items()):
             pids = list(battle.slots.get(eliminated_team_id, ()))
@@ -2011,6 +2036,7 @@ class GameEngine:
                             {
                                 "attempt_id": att.attempt_id,
                                 "reason": "answered",
+                                "forfeited": False,
                                 "is_correct": False,
                                 "region_id": rid,
                                 "scale_cells": scale_cells,
@@ -2034,6 +2060,87 @@ class GameEngine:
                     )
                 )
         return notifications, region_updates
+
+    def _evict_borderless_attackers_unlocked(
+        self,
+        room: Room,
+        runtime: RoomRuntime,
+        now: datetime,
+    ) -> tuple[list[tuple[int, dict]], list[dict]]:
+        """Выводит атакующих игроков без штрафа, если их команда потеряла единственную границу.
+
+        Проверяет только обычные регионы (исключая RU-KGD) и только атакующих игроков
+        (owner_team_id != team_id). Шкала контроля региона не изменяется.
+        """
+        access_lost_notifs: list[tuple[int, dict]] = []
+        region_updates: list[dict] = []
+        affected_regions: set[str] = set()
+
+        owned_by_team: dict[int, set[str]] = {}
+        regions_by_id: dict[str, RoomRegion] = {}
+        for rr in db.session.query(RoomRegion).filter_by(room_id=room.id).all():
+            regions_by_id[rr.region_id] = rr
+            if rr.owner_team_id is not None:
+                owned_by_team.setdefault(rr.owner_team_id, set()).add(rr.region_id)
+
+        for rid, battle in list(runtime.region_battles.items()):
+            if rid == KALININGRAD_ID:
+                continue
+            rr = regions_by_id.get(rid)
+            if rr is None:
+                continue
+
+            neighbors = set(self.graph.neighbors(rid))
+            region_name = self.graph.get(rid).name
+
+            for tid in list(battle.slots.keys()):
+                if rr.owner_team_id == tid:
+                    continue
+
+                team_owned = owned_by_team.get(tid, set())
+                if team_owned & neighbors:
+                    continue
+
+                pids = list(battle.slots.get(tid, ()))
+                if not pids:
+                    continue
+                affected_regions.add(rid)
+                for pid in pids:
+                    battle.remove_player(tid, pid)
+                    att = runtime.active_attempts.pop(pid, None)
+                    if att is not None:
+                        att.cancel_timer()
+                    access_lost_notifs.append(
+                        (
+                            pid,
+                            {
+                                "region_id": rid,
+                                "region_name": region_name,
+                                "reason": "border_lost",
+                                "message": (
+                                    "Ваша команда потеряла единственный граничащий регион — "
+                                    "вы возвращены на карту без штрафа"
+                                ),
+                                "server_time": format_iso_utc(now),
+                            },
+                        )
+                    )
+
+        for rid in sorted(affected_regions):
+            rr = regions_by_id.get(rid)
+            if rr is not None:
+                region_updates.append(
+                    self._build_region_updated_payload_unlocked(
+                        room,
+                        runtime,
+                        rr,
+                        captured=False,
+                        captured_by=None,
+                        eliminated_id=None,
+                        event=None,
+                    )
+                )
+        return access_lost_notifs, region_updates
 
     # ------------------------------------------------------------------
     # Фаза В: ивент «Калининград» (блиц 60 с)

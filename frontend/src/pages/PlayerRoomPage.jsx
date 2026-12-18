@@ -465,6 +465,22 @@ export default function PlayerRoomPage() {
       }
     });
 
+    socket.on("region_access_lost", (payload) => {
+      clearPendingForfeit();
+      setQuestionSubmitting(false);
+      setHeldRegionQuestion(null);
+      setActiveQuestion(null);
+      if (payload?.server_time) {
+        syncServerTime(payload.server_time);
+      }
+      showToast(
+        payload?.message ||
+          "Ваша команда потеряла единственный граничащий регион — вы возвращены на карту без штрафа",
+        "warning",
+        5000
+      );
+    });
+
     socket.on("question:assigned", (payload) => {
       setQuestionSubmitting(false);
       syncServerTime(payload?.server_time);

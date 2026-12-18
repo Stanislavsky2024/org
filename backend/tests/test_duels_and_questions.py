@@ -893,3 +893,253 @@ def test_forfeit_question_in_kaliningrad_blitz_is_idempotent(
 
     c1.disconnect()
 
+
+def test_border_loss_evicts_attacker_without_penalty_and_keeps_scale(
+    app, engine, fake_clock, seed_questions
+):
+    """Потеря единственного граничащего региона выводит атакующего на карту без штрафа, шкала не меняется."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion, Team
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(1, 1)
+    )
+    t_k, t_z = team_ids[0], team_ids[1]
+    pk, pz = players[t_k][0], players[t_z][0]
+    tok_k = db.session.get(Player, pk).session_token
+    tok_z = db.session.get(Player, pz).session_token
+
+    # K владеет RU-MOS (единственная граница к RU-TVE) и RU-TUL (не граничит с RU-TVE, чтобы K не выбыла).
+    # Z владеет RU-KOS и RU-VLA (граничит с RU-MOS), RU-MOS почти захвачен Z ([Z, Z, None]).
+    assert "RU-MOS" in engine.graph.neighbors("RU-TVE")
+    assert "RU-TUL" not in engine.graph.neighbors("RU-TVE")
+    assert "RU-MOS" in engine.graph.neighbors("RU-VLA")
+
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_tul = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TUL").one()
+    rr_tul.owner_team_id = t_k
+    rr_tul.scale_team_id = t_k
+    rr_tul.scale_value = 3
+
+    rr_vla = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-VLA").one()
+    rr_vla.owner_team_id = t_z
+    rr_vla.scale_team_id = t_z
+    rr_vla.scale_value = 3
+
+    rr_mos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-MOS").one()
+    rr_mos.scale_team_id = t_z
+    rr_mos.scale_value = 2
+    db.session.commit()
+
+    ck = socketio.test_client(app)
+    cz = socketio.test_client(app)
+    ck.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_k})
+    cz.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_z})
+    ck.get_received()
+    cz.get_received()
+
+    # Игрок K заходит в RU-TVE и набивает 1 очко шкалы ([t_k, None, None])
+    q_tve, _ = engine.enter_region(code, pk, "RU-TVE")
+    res_tve, _ = engine.answer_question(
+        code, pk, q_tve["attempt_id"], _correct_idx(q_tve["question"]["id"])
+    )
+    assert res_tve["scale_cells"] == [t_k, None, None]
+    ck.get_received()
+
+    # Игрок Z захватывает RU-MOS (последний ответ)
+    q_mos, _ = engine.enter_region(code, pz, "RU-MOS")
+    res_mos, _ = engine.answer_question(
+        code, pz, q_mos["attempt_id"], _correct_idx(q_mos["question"]["id"])
+    )
+    assert res_mos["owner_team_id"] == t_z
+    assert db.session.get(Team, t_k).is_eliminated is False
+
+    # Игрок K получил region_access_lost, выведен из RU-TVE без штрафа и без кулдауна
+    evs_k = ck.get_received()
+    lost_ev = next(e for e in evs_k if e["name"] == "region_access_lost")["args"][0]
+    assert lost_ev["region_id"] == "RU-TVE"
+    assert lost_ev["reason"] == "border_lost"
+    assert "без штрафа" in lost_ev["message"]
+
+    runtime = engine.registry.get_room(code)
+    assert pk not in runtime.active_attempts
+    assert runtime.get_active_cooldown(pk, fake_clock()) is None
+    assert runtime.get_battle("RU-TVE").has_player(t_k, pk) is False
+
+    # Шкала контроля RU-TVE осталась нетронутой ([t_k, None, None])
+    rr_tve = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TVE").one()
+    assert rr_tve.owner_team_id is None
+    assert rr_tve.scale_team_id == t_k
+    assert rr_tve.scale_value == 1
+
+    # По RU-TVE разослано обновление region:updated с пустыми слотами
+    tve_upd = next(
+        e["args"][0]
+        for e in evs_k
+        if e["name"] == "region:updated" and e["args"][0]["region_id"] == "RU-TVE"
+    )
+    assert tve_upd["region"]["scale_cells"] == [t_k, None, None]
+    assert tve_upd["region"]["duel"]["is_active"] is False
+
+    ck.disconnect()
+    cz.disconnect()
+
+
+def test_border_loss_does_not_evict_when_another_bordering_region_remains(
+    app, engine, fake_clock, seed_questions
+):
+    """Если у команды остаётся хотя бы один другой граничащий регион, игрока НЕ выкидывает."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion
+
+    code, team_ids, players = _start_playing_room(
+        engine, fake_clock, seed_questions, scale_length=3, team_sizes=(1, 1)
+    )
+    t_k, t_z = team_ids[0], team_ids[1]
+    pk, pz = players[t_k][0], players[t_z][0]
+    tok_k = db.session.get(Player, pk).session_token
+
+    # K владеет RU-MOS И RU-SMO — оба граничат с RU-TVE!
+    assert "RU-MOS" in engine.graph.neighbors("RU-TVE")
+    assert "RU-SMO" in engine.graph.neighbors("RU-TVE")
+
+    room = db.session.query(Room).filter_by(code=code).one()
+    rr_smo = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-SMO").one()
+    rr_smo.owner_team_id = t_k
+    rr_smo.scale_team_id = t_k
+    rr_smo.scale_value = 3
+
+    rr_vla = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-VLA").one()
+    rr_vla.owner_team_id = t_z
+    rr_vla.scale_team_id = t_z
+    rr_vla.scale_value = 3
+
+    rr_mos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-MOS").one()
+    rr_mos.scale_team_id = t_z
+    rr_mos.scale_value = 2
+    db.session.commit()
+
+    ck = socketio.test_client(app)
+    ck.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_k})
+    ck.get_received()
+
+    # Игрок K атакует RU-TVE
+    q_tve, _ = engine.enter_region(code, pk, "RU-TVE")
+    ck.get_received()
+
+    # Z захватывает RU-MOS, но у K остаётся RU-SMO (граничит с RU-TVE)
+    q_mos, _ = engine.enter_region(code, pz, "RU-MOS")
+    res_mos, _ = engine.answer_question(
+        code, pz, q_mos["attempt_id"], _correct_idx(q_mos["question"]["id"])
+    )
+    assert res_mos["owner_team_id"] == t_z
+
+    evs_k = ck.get_received()
+    assert not any(e["name"] == "region_access_lost" for e in evs_k)
+
+    # Игрок K всё ещё в RU-TVE и спокойно отвечает на свой вопрос
+    res_tve, _ = engine.answer_question(
+        code, pk, q_tve["attempt_id"], _correct_idx(q_tve["question"]["id"])
+    )
+    assert res_tve["is_correct"] is True
+    assert res_tve["scale_cells"] == [t_k, None, None]
+
+    ck.disconnect()
+
+
+def test_team_elimination_resets_only_own_color_scale_and_preserves_damaged_defender_scale(
+    app, engine, fake_clock, seed_questions
+):
+    """При полном выбывании команды (0 регионов) сбрасывается только шкала в её цвете, а повреждённая шкала защитников остаётся."""
+    from app.extensions import socketio
+    from app.models import Player, Room, RoomRegion, Team
+
+    code, team_ids, players = _start_playing_room(
+        engine,
+        fake_clock,
+        seed_questions,
+        scale_length=3,
+        team_sizes=(1, 1, 1),
+    )
+    t_k, t_z, t_w = team_ids[0], team_ids[1], team_ids[2]
+    pz = players[t_z][0]
+    tok_z = db.session.get(Player, pz).session_token
+
+    room = db.session.query(Room).filter_by(code=code).one()
+
+    # Z получает соседний к RU-MOS регион RU-VLA; RU-MOS — единственный регион K и почти захвачен Z
+    rr_vla = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-VLA").one()
+    rr_vla.owner_team_id = t_z
+    rr_vla.scale_team_id = t_z
+    rr_vla.scale_value = 3
+
+    rr_mos = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-MOS").one()
+    rr_mos.scale_team_id = t_z
+    rr_mos.scale_value = 2
+
+    # 1. Нейтральный RU-TVE: K успела перевести шкалу в свой цвет ([K, K, None]) -> должен сброситься в 0
+    rr_tve = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TVE").one()
+    rr_tve.owner_team_id = None
+    rr_tve.scale_team_id = t_k
+    rr_tve.scale_value = 2
+
+    # 2. Чужой RU-YAR (владелец W): K успела перевести шкалу в свой цвет ([K, None, None]) -> должен сброситься в 0 (owner=W)
+    rr_yar = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-YAR").one()
+    rr_yar.owner_team_id = t_w
+    rr_yar.scale_team_id = t_k
+    rr_yar.scale_value = 1
+
+    # 3. Чужой RU-RYA (владелец W): K только уменьшила шкалу защитников ([W, None, None]) -> НЕ трогать!
+    rr_rya = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-RYA").one()
+    rr_rya.owner_team_id = t_w
+    rr_rya.scale_team_id = t_w
+    rr_rya.scale_value = 1
+
+    db.session.commit()
+
+    cz = socketio.test_client(app)
+    cz.emit("room:join", {"room_code": code, "role": "player", "player_token": tok_z})
+    cz.get_received()
+
+    # Z захватывает последний регион K (RU-MOS) -> K выбывает (0 регионов)!
+    q_mos, _ = engine.enter_region(code, pz, "RU-MOS")
+    res_mos, _ = engine.answer_question(
+        code, pz, q_mos["attempt_id"], _correct_idx(q_mos["question"]["id"])
+    )
+    assert res_mos["owner_team_id"] == t_z
+    assert db.session.get(Team, t_k).is_eliminated is True
+
+    # Проверяем БД:
+    # 1. Нейтральный RU-TVE -> 0 / нейтральный
+    rr_tve = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-TVE").one()
+    assert rr_tve.owner_team_id is None
+    assert rr_tve.scale_team_id is None
+    assert rr_tve.scale_value == 0
+
+    # 2. Чужой RU-YAR -> владелец W сохранён, цвет выбывшей K убран (scale = 0)
+    rr_yar = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-YAR").one()
+    assert rr_yar.owner_team_id == t_w
+    assert rr_yar.scale_team_id is None
+    assert rr_yar.scale_value == 0
+
+    # 3. Чужой RU-RYA -> уменьшенная шкала защитников W осталась без изменений!
+    rr_rya = db.session.query(RoomRegion).filter_by(room_id=room.id, region_id="RU-RYA").one()
+    assert rr_rya.owner_team_id == t_w
+    assert rr_rya.scale_team_id == t_w
+    assert rr_rya.scale_value == 1
+
+    # Проверяем, что обновления по RU-TVE и RU-YAR разосланы по Socket.IO
+    evs_z = cz.get_received()
+    updated_ids = {
+        e["args"][0]["region_id"]: e["args"][0]["region"]
+        for e in evs_z
+        if e["name"] == "region:updated"
+    }
+    assert "RU-TVE" in updated_ids
+    assert updated_ids["RU-TVE"]["scale_cells"] == [None, None, None]
+    assert "RU-YAR" in updated_ids
+    assert updated_ids["RU-YAR"]["owner_team_id"] == t_w
+    assert updated_ids["RU-YAR"]["scale_cells"] == [None, None, None]
+
+    cz.disconnect()
+
